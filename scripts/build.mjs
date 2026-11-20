@@ -364,21 +364,34 @@ function resolveOutputDirs(targets, debugEnabled, site) {
   );
 }
 
+
 function runCommand(command, args, env = {}) {
-  const result = spawnSync(command, args, {
-    cwd: ROOT_DIR,
-    stdio: 'inherit',
-    shell: false,
-    env: {
-      ...process.env,
-      ...env,
+  const isWindows = process.platform === 'win32';
+
+  const result = spawnSync(
+    isWindows ? 'cmd.exe' : command,
+    isWindows
+      ? ['/d', '/s', '/c', [command, ...args].join(' ')]
+      : args,
+    {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        ...env,
+      },
     },
-  });
+  );
+
+  if (result.error) {
+    throw result.error;
+  }
 
   if (result.status !== 0) {
     process.exit(result.status ?? 1);
   }
 }
+
 
 function ensureParentDir(filePath) {
   mkdirSync(dirname(filePath), { recursive: true });
