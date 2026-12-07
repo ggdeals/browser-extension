@@ -19,7 +19,7 @@ import {
     markSourceNewViaPageSyncWidget,
     markSourceQueuedViaPageSyncWidget,
     persistTrimmedAttribute,
-    readTrimmedAttribute,
+    readConfiguredAccountIdFromElement,
     readServerErrorCode,
     resetSourceStateViaPageSyncWidget,
     restoreSyncElementSnapshot,
@@ -42,7 +42,6 @@ type SteamAccountNamePayload = {
 type SteamAccountInfo = {
     username: string;
     accountId: string;
-    version: string;
 };
 
 type SteamLibraryPayload = {
@@ -78,23 +77,14 @@ function getOwnedAppsCount(steamData: unknown): number {
     return payload.rgOwnedApps.length;
 }
 
-export function readConfiguredUsernameFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-username');
-}
-
-function persistUsernameOnElement(element: Element, username: string): void {
-    persistTrimmedAttribute(element, 'data-username', username);
-}
-
-async function fetchAccountInfo(configuredUsername: string): Promise<SteamAccountInfo> {
+async function fetchAccountInfo(): Promise<SteamAccountInfo> {
     const response = await browser.runtime.sendMessage({ type: 'FETCH_STEAM_ACCOUNT_NAME' }) as RuntimeMessageResponse;
     if (!response?.ok) {
         throw new Error(response?.error ?? 'Unknown error while fetching Steam account name');
     }
 
     const payload = response.data as SteamAccountNamePayload;
-    const resolvedUsername = typeof payload?.account_name === 'string' ? payload.account_name.trim() : '';
-    const username = resolvedUsername || configuredUsername;
+    const username = typeof payload?.account_name === 'string' ? payload.account_name.trim() : '';
     const accountId = typeof payload?.steamid === 'string' ? payload.steamid.trim() : '';
     if (!username) {
         throw new Error('Steam account name is missing in background response');
@@ -103,11 +93,7 @@ async function fetchAccountInfo(configuredUsername: string): Promise<SteamAccoun
         throw new Error('Steam account ID is missing in background response');
     }
 
-    return {
-        username,
-        accountId,
-        version: EXTENSION_VERSION
-    };
+    return { username, accountId };
 }
 
 function isSteamAccountNameMissingError(error: unknown): boolean {
@@ -151,9 +137,9 @@ export async function requestAuthRecovery(): Promise<boolean> {
     return openLoginTab();
 }
 
-async function acquireAccountInfo(configuredUsername: string): Promise<SteamAccountInfo> {
+async function acquireAccountInfo(): Promise<SteamAccountInfo> {
     try {
-        return await fetchAccountInfo(configuredUsername);
+        return await fetchAccountInfo();
     } catch (error) {
         if (!isSteamAccountNameMissingError(error)) {
             throw error;
@@ -168,7 +154,7 @@ async function acquireAccountInfo(configuredUsername: string): Promise<SteamAcco
         await wait(STEAM_WARMUP_WAIT_MS);
 
         try {
-            return await fetchAccountInfo(configuredUsername);
+            return await fetchAccountInfo();
         } catch (retryError) {
             if (!isSteamAccountNameMissingError(retryError)) {
                 throw retryError;
@@ -199,15 +185,15 @@ async function fetchLibraryData(): Promise<unknown> {
 
 async function syncLibraryByImportUrl(
     importUrl: string,
-    configuredUsername: string,
+    configuredAccountId: string,
     connectUrl: string | null = null
-): Promise<string> {
-    const { username, accountId, version } = await acquireAccountInfo(configuredUsername);
+): Promise<SteamAccountInfo> {
+    const account = await acquireAccountInfo();
     const accountSync = createAccountSync({
         serviceName: 'Steam',
-        account: { accountId, username },
-        accountLabel: username,
-        configuredUsername,
+        account,
+        accountLabel: `${account.username} (ID: ${account.accountId})`,
+        configuredAccountId,
         connectUrl,
         postData: async (url, payload) => { await sendMessageToServer(url, payload as JSON); }
     });
@@ -218,44 +204,42 @@ async function syncLibraryByImportUrl(
     // but always confirm the account before fetching, just like the other providers.
     await accountSync.connectAccount(libraryData);
     await accountSync.postImportWithAccountMismatchRecovery(importUrl, {
+        version: EXTENSION_VERSION,
         data: libraryData,
-        username,
-        accountId,
-        version
+        ...account
     });
 
-    return username;
+    return account;
 }
 
 export async function syncCollectionByImportUrl(
     importUrl: string,
-    configuredUsername: string,
+    configuredAccountId: string,
     connectUrl: string | null = null
-): Promise<string> {
-    return syncLibraryByImportUrl(importUrl, configuredUsername, connectUrl);
+): Promise<SteamAccountInfo> {
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
 }
 
 export async function syncIgnorelistByImportUrl(
     importUrl: string,
-    configuredUsername: string,
+    configuredAccountId: string,
     connectUrl: string | null = null
-): Promise<string> {
+): Promise<SteamAccountInfo> {
     // Ignorelist expects the same payload as Steam collection sync.
-    return syncLibraryByImportUrl(importUrl, configuredUsername, connectUrl);
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
 }
 
 export async function syncWishlistByImportUrl(
     importUrl: string,
-    configuredUsername: string,
+    configuredAccountId: string,
     connectUrl: string | null = null
-): Promise<string> {
+): Promise<SteamAccountInfo> {
     // Wishlist expects the same payload as Steam collection sync.
-    return syncLibraryByImportUrl(importUrl, configuredUsername, connectUrl);
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
 }
 
 function bindSyncButton(element: Element, syncTarget: SyncTarget): void {
     console.log('[gg.deals-extension] button exists');
-    let configuredUsername = readConfiguredUsernameFromElement(element);
 
     const importUrl: string | null = element.getAttribute('data-link-to-import');
     const connectUrl: string | null = element.getAttribute('data-connect-url');
@@ -287,7 +271,7 @@ function bindSyncButton(element: Element, syncTarget: SyncTarget): void {
         console.log('[gg.deals-extension] button clicked');
         console.log('[gg.deals-extension] linkToImport value:', importUrl);
         console.log('[gg.deals-extension] fetching Steam JSON via background');
-        configuredUsername = readConfiguredUsernameFromElement(element);
+        const configuredAccountId = readConfiguredAccountIdFromElement(element);
         await markSourceNewViaPageSyncWidget(STEAM_SOURCE_ID);
 
         if (!importUrl) {
@@ -304,12 +288,10 @@ function bindSyncButton(element: Element, syncTarget: SyncTarget): void {
                 : syncTarget === 'wishlist'
                     ? syncWishlistByImportUrl
                     : syncCollectionByImportUrl;
-            const syncedUsername = await syncByImportUrl(importUrl, configuredUsername, connectUrl);
+            const syncedAccount = await syncByImportUrl(importUrl, configuredAccountId, connectUrl);
             await markSourceQueuedViaPageSyncWidget(STEAM_SOURCE_ID);
-            if (syncedUsername && configuredUsername !== syncedUsername) {
-                persistUsernameOnElement(element, syncedUsername);
-                configuredUsername = syncedUsername;
-            }
+            persistTrimmedAttribute(element, 'data-username', syncedAccount.username);
+            persistTrimmedAttribute(element, 'data-account-id', syncedAccount.accountId);
             console.log('[gg.deals-extension] Steam JSON sent to server successfully');
             unlockElementSyncClick(element);
         } catch (error) {

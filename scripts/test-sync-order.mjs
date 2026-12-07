@@ -20,16 +20,20 @@ const providers = {
     epic: { account: 'FETCH_EPIC_TOKEN', collection: 'FETCH_EPIC_LIBRARY_ITEMS', wishlist: 'FETCH_EPIC_LIBRARY_ITEMS' },
     steam: { account: 'FETCH_STEAM_ACCOUNT_NAME', collection: 'FETCH_STEAM_USERDATA', wishlist: 'FETCH_STEAM_USERDATA', ignorelist: 'FETCH_STEAM_USERDATA' }
 };
-const constants = {
-    EXTENSION_VERSION: 'test',
-    EPIC_WISHLIST_AUTH_REQUIRED: 'EPIC_WISHLIST_AUTH_REQUIRED',
-    STEAM_SOURCE_ID: 64, EPIC_SOURCE_ID: 128, PLAYSTATION_SOURCE_ID: 256, NINTENDO_SOURCE_ID: 512,
-    STEAM_COLLECTION_SYNC_BUTTON_ID: 'steam-collection', STEAM_WISHLIST_BUTTON_ID: 'steam-wishlist', STEAM_IGNORELIST_BUTTON_ID: 'steam-ignorelist',
-    EPIC_GAMES_COLLECTION_SYNC_BUTTON_ID: 'epic-collection', EPIC_GAMES_WISHLIST_SYNC_BUTTON_ID: 'epic-wishlist',
-    PLAYSTATION_COLLECTION_SYNC_BUTTON_ID: 'playstation-collection', PLAYSTATION_WISHLIST_SYNC_BUTTON_ID: 'playstation-wishlist',
-    NINTENDO_COLLECTION_SYNC_BUTTON_ID: 'nintendo-collection', NINTENDO_WISHLIST_SYNC_BUTTON_ID: 'nintendo-wishlist',
-    USER_SETTINGS_PAGE_CLASSNAME: 'user-settings-page', EXTENSION_INSTALLED_CLASSNAME: 'installed'
+// IDs, labels and routes emitted by the GG.deals sync widgets and settings popup.
+const widgets = {
+    steam: { source: 64, prefix: 'steam', label: 'Steam + DLCs sync' },
+    epic: { source: 128, prefix: 'epic', label: 'Epic Games sync' },
+    playstation: { source: 256, prefix: 'ps', label: 'PlayStation sync' },
+    nintendo: { source: 512, prefix: 'nintendo', label: 'Nintendo sync' }
 };
+const steamData = { rgOwnedApps: [10], rgOwnedPackages: [20], rgWishlist: [30], rgIgnoredApps: { 40: 0 }, rgIgnoredPackages: {} };
+const psGames = [{ productId: 'UP0000-PPSA00001_00-TESTPRODUCT00001', membership: 'PS_PLUS' }, { conceptId: '10000001' }];
+const psWishlist = {
+    ROOT_QUERY: { __typename: 'Query', 'storeWishlistSecure({})': [{ __ref: 'Concept:10000001' }] },
+    'Concept:10000001': { __typename: 'Concept', id: '10000001' }
+};
+const asJson = (value) => JSON.parse(JSON.stringify(value));
 
 class FakeElement {
     constructor(id = '', attributes = {}) {
@@ -52,16 +56,25 @@ class FakeElement {
 }
 
 function loadSync(provider, target, options = {}) {
-    const { confirmed = true, accountConnected = true, username = 'player', libraryAccountId = 'account-1',
-        libraryUsername = username, importError, connectError, configuredUsername = '', configuredAccountId = '' } = options;
+    const { confirmed = true, accountConnected = true, username = 'player', accountId = 'account-1', libraryAccountId = accountId,
+        libraryUsername = username, importError, connectError, configuredUsername = '', configuredAccountId = '',
+        libraryData, steamAccounts, openSteam = false, fetch } = options;
     const events = [];
     const posts = [];
     let importAttempts = 0;
-    const providerConnectUrl = `/connect/${provider === 'playstation' ? 'pswishlist' : provider}`;
-    const element = new FakeElement(`${provider}-${target}`, {
-        'data-link-to-import': '/import', 'data-connect-url': providerConnectUrl,
+    let accountAttempts = 0;
+    let backgroundHandler;
+    const { source, prefix, label } = widgets[provider];
+    const providerConnectUrl = `/settings/connectExtension/?source=${source}`;
+    const targetName = target[0].toUpperCase() + target.slice(1);
+    const importUrl = `/extensionImport/${prefix}${targetName}/`;
+    const element = new FakeElement(`${prefix}-${target}-sync-btn`, {
+        'data-link-to-import': importUrl, 'data-connect-url': providerConnectUrl,
         'data-username': configuredUsername, 'data-account-id': configuredAccountId
     });
+    const row = new FakeElement();
+    row.querySelector = (selector) => selector.includes('.sync-provider-name') ? { textContent: label } : null;
+    element.closest = (selector) => selector.includes('.sync-provider-item') ? row : null;
     const settings = new FakeElement();
     settings.querySelectorAll = () => [element];
     const body = new FakeElement();
@@ -72,30 +85,46 @@ function loadSync(provider, target, options = {}) {
         getElementById: (id) => id === element.id ? element : null
     };
     const sendRuntimeMessage = async (message) => {
+        if (message.type === 'OPEN_URL_IN_NEW_TAB') {
+            events.push(['open-tab', message.url]);
+            return { ok: true };
+        }
         events.push(['fetch', message.type]);
+        if (backgroundHandler) return backgroundHandler(message, {});
         if (message.type === providers[provider].account) {
             if (!accountConnected) return { ok: false, error: 'AUTH_REQUIRED' };
-            return { ok: true, data: {
-                accountId: 'account-1', username, onlineId: username,
-                displayName: username, access_token: 'token', account_id: 'account-1',
-                account_name: username, steamid: 'account-1'
-            } };
+            if (steamAccounts) return steamAccounts[accountAttempts++];
+            const accounts = {
+                nintendo: { accountId, username },
+                playstation: { accountId, onlineId: username },
+                epic: { access_token: 'token', account_id: accountId, displayName: username },
+                steam: { steamid: accountId, account_name: username }
+            };
+            return { ok: true, data: accounts[provider] };
         }
         assert.equal(message.type, providers[provider][target]);
         if (provider === 'epic') assert.equal(message.isWishlist, target === 'wishlist');
         if (options.libraryError) return { ok: false, error: options.libraryError };
-        return { ok: true, data: {
-            accountId: libraryAccountId, username: libraryUsername, onlineId: libraryUsername,
-            items: ['game'], games: ['game'], apolloState: ['wish'], rgOwnedApps: ['game']
-        } };
+        const libraries = {
+            nintendo: { accountId: libraryAccountId, username: libraryUsername, items: ['game'] },
+            playstation: {
+                accountId: libraryAccountId, onlineId: libraryUsername,
+                ...(target === 'collection' ? { games: psGames } : { apolloState: psWishlist })
+            },
+            epic: { items: ['game'] },
+            steam: steamData
+        };
+        return { ok: true, data: libraryData ?? libraries[provider] };
     };
+    const modules = new Map();
+    const { readConfiguredAccountIdFromElement, readTrimmedAttribute } = load('../src/utils/sync-helpers.ts');
     const helpers = {
         requestUserIdConsentViaPageSwal: async () => { events.push(['confirm']); return confirmed; },
         sendRuntimeMessage,
         sendMessageToServer: async (url, payload) => {
-            const action = url.includes('/connect/') ? 'connect' : 'import';
+            const action = url.includes('/settings/connectExtension/') ? 'connect' : 'import';
             events.push([action]);
-            posts.push({ action, payload });
+            posts.push({ action, url, payload });
             if (action === 'connect' && connectError) throw new Error(connectError);
             if (action === 'import' && importAttempts++ === 0 && importError) throw new Error(importError);
         },
@@ -110,41 +139,68 @@ function loadSync(provider, target, options = {}) {
         lockElementSyncClick: () => {}, unlockElementSyncClick: () => {},
         lookForElement: async () => element,
         persistTrimmedAttribute: (el, name, value) => el.setAttribute(name, value.trim()),
-        readTrimmedAttribute: (el, name) => el.getAttribute(name)?.trim() ?? '',
+        readConfiguredAccountIdFromElement,
+        readTrimmedAttribute,
         restoreSyncElementSnapshot: () => {}, snapshotSyncElement: () => null,
-        callSwal: async () => { events.push(['login-dialog']); return false; },
-        showErrorToast: async () => { events.push(['error-toast']); }, showWarningToast: async () => {},
+        callSwal: async () => { events.push(['login-dialog']); return openSteam; },
+        readServerErrorCode: (error) => error.serverCode,
+        showErrorToast: async (message) => { events.push(['error-toast', message]); },
+        showWarningToast: async (message) => { events.push(['warning-toast', message]); },
         refreshExtensionSettingsPopupViaPage: async () => { events.push(['refresh-settings']); }
     };
-    const modules = new Map();
     function load(path) {
         if (modules.has(path)) return modules.get(path);
         const module = { exports: {} };
         modules.set(path, module.exports);
         const require = (name) => {
-            if (name.endsWith('sync-constants')) return constants;
-            if (name.endsWith('sync-error-messages')) return Object.fromEntries(['NINTENDO', 'PLAYSTATION', 'EPIC', 'STEAM'].map((p) => [`${p}_SYNC_ERROR_MESSAGES`, {}]));
+            if (name.endsWith('sync-constants')) return load('../src/utils/sync-constants.ts');
+            if (name.endsWith('sync-error-messages')) return load('../src/utils/sync-error-messages.ts');
             if (name.endsWith('sync-helpers')) return helpers;
             if (name.endsWith('sync-account')) return load('../src/utils/sync-account.ts');
             if (name === 'webextension-polyfill') return { default: { runtime: { sendMessage: sendRuntimeMessage } } };
+            if (name === './extension-settings') return {};
             if (name.startsWith('./integrations/')) return load(`../src/${name.slice(2)}/index.ts`);
             throw new Error(`Unexpected dependency: ${name}`);
         };
         vm.runInNewContext(compile(path), {
             module, exports: module.exports, require, document, Element: FakeElement,
             MutationObserver: class { observe() {} },
-            window: { location: { origin: 'https://gg.deals', hostname: 'gg.deals', pathname: '/' } },
+            chrome: { runtime: { getManifest: () => ({ version: 'test' }), getURL: (path) => `extension://${path}` } },
+            window: { location: { origin: 'https://gg.deals', hostname: 'gg.deals', pathname: '/' }, setTimeout: (callback) => callback() },
             URL, console: { log() {}, warn() {}, error() {} }
         });
         modules.set(path, module.exports);
         return module.exports;
     }
+    if (fetch) {
+        const backgroundBrowser = {
+            runtime: { onMessage: { addListener: (listener) => { backgroundHandler = listener; } } },
+            storage: { onChanged: { addListener() {} }, local: { get: async () => ({}) }, session: { get: async () => ({}) } },
+            tabs: { onRemoved: { addListener() {} } },
+            action: { setBadgeText: async () => {} }
+        };
+        vm.runInNewContext(compile('../src/background.ts'), {
+            exports: {},
+            require: (name) => {
+                if (name.endsWith('sync-constants')) return load('../src/utils/sync-constants.ts');
+                if (name === 'webextension-polyfill') return { default: backgroundBrowser };
+                if (name.endsWith('xbox/background')) return { isXboxMessage: () => false };
+                if (name.endsWith('extension-settings')) return { loadCustomMessagesFromChromeStorage: async () => [] };
+                if (name.endsWith('sync-helpers')) return { restoreOriginalIcon: async () => true };
+                return {};
+            },
+            fetch, URL, setTimeout, clearTimeout, console: { log() {}, warn() {}, error() {} }
+        });
+    }
     const sync = load(`../src/integrations/${provider}/index.ts`);
+    const syncByImportUrl = sync[`sync${targetName}ByImportUrl`];
     return {
         events, posts, element,
-        run: (name = configuredUsername, id = configuredAccountId, connectUrl = providerConnectUrl) => provider === 'playstation'
-            ? sync[`sync${target[0].toUpperCase()}${target.slice(1)}ByImportUrl`]('/import', name, undefined, connectUrl, id)
-            : sync[`sync${target[0].toUpperCase()}${target.slice(1)}ByImportUrl`]('/import', name, connectUrl, id),
+        run: (name = configuredUsername, id = configuredAccountId, connectUrl = providerConnectUrl) => {
+            if (provider === 'steam') return syncByImportUrl(importUrl, id, connectUrl);
+            if (provider === 'playstation') return syncByImportUrl(importUrl, name, undefined, connectUrl, id);
+            return syncByImportUrl(importUrl, name, connectUrl, id);
+        },
         click: async () => {
             if (options.settings) load('../src/content-settings.ts');
             else {
@@ -170,10 +226,14 @@ for (const [provider, targets] of Object.entries(providers)) {
             assert.equal(posts[0].payload.username, 'player');
             assert.equal(posts[0].payload.version, 'test');
             assert.equal(posts[0].payload.overwrite, undefined);
-            if (provider === 'steam') assert.deepEqual(posts[0].payload.data, posts[1].payload.data);
             const imported = posts[1].payload.data;
-            if (provider === 'nintendo' || provider === 'playstation') {
-                assert.deepEqual(JSON.parse(JSON.stringify(imported)), target === 'collection' ? [{ games: ['game'] }] : [provider === 'nintendo' ? 'game' : 'wish']);
+            if (provider === 'steam') {
+                assert.deepEqual(asJson(posts[0].payload.data), steamData);
+                assert.deepEqual(asJson(imported), steamData);
+            } else if (provider === 'playstation') {
+                assert.deepEqual(asJson(imported), target === 'collection' ? [{ games: psGames }] : psWishlist);
+            } else if (provider === 'nintendo') {
+                assert.deepEqual(asJson(imported), target === 'collection' ? [{ games: ['game'] }] : ['game']);
             }
         });
         test(`${provider} ${target}: matching connected account needs no new confirmation`, async () => {
@@ -191,11 +251,12 @@ for (const [provider, targets] of Object.entries(providers)) {
             await assert.rejects(run(), /AUTH_REQUIRED/);
             assert.deepEqual(events, [accountFetch]);
         });
-        test(`${provider} ${target}: different legacy username prompts before fetching and overwrites`, async () => {
-            const { run, events, posts } = loadSync(provider, target);
-            await run('old-player');
-            assert.ok(events.findIndex(([a]) => a === 'confirm') < events.findIndex(([a, t]) => a === 'fetch' && t === targets[target]));
-            assert.equal(posts[0].payload.overwrite, true);
+        test(`${provider} ${target}: a username with an empty configured ID requires a first connection`, async () => {
+            const { click, events, posts } = loadSync(provider, target, { configuredUsername: 'player' });
+            await click();
+            assert.deepEqual(events.slice(0, 3), [['sync-start'], accountFetch, ['confirm']]);
+            assert.equal(posts[0].action, 'connect');
+            assert.equal(posts[0].payload.overwrite, undefined);
         });
         test(`${provider} ${target}: server mismatch reconnects with consent and retries once`, async () => {
             const { run, events, posts } = loadSync(provider, target, { importError: 'Invalid accountId: old-id' });
@@ -236,27 +297,39 @@ for (const [provider, targets] of Object.entries(providers)) {
             assert.equal(events[0][0], 'sync-start');
             assert.deepEqual(events.slice(-2), [['import'], ['queued']]);
             assert.equal(element.getAttribute('data-username'), 'player');
-            if (provider !== 'steam') assert.equal(element.getAttribute('data-account-id'), 'account-1');
+            assert.equal(element.getAttribute('data-account-id'), 'account-1');
         });
-        if (provider !== 'steam') {
-            test(`${provider} ${target}: changed account ID prompts even with the same username`, async () => {
-                const { run, posts, events } = loadSync(provider, target);
-                await run('player', 'account-2');
-                assert.equal(posts[0].payload.overwrite, true);
-                assert.deepEqual(events, [accountFetch, ['confirm'], ['connect'], libraryFetch, ['import']]);
+        test(`${provider} ${target}: changed account ID prompts even with the same username`, async () => {
+            const { click, posts, events } = loadSync(provider, target, {
+                configuredUsername: 'player', configuredAccountId: 'account-2'
             });
-            test(`${provider} ${target}: ID alone identifies a connected account`, async () => {
-                const { run, events } = loadSync(provider, target);
-                await run('', 'account-1');
+            await click();
+            assert.equal(posts[0].payload.overwrite, true);
+            assert.deepEqual(events.slice(1, -1), provider === 'steam'
+                ? [accountFetch, ['confirm'], libraryFetch, ['connect'], ['import']]
+                : [accountFetch, ['confirm'], ['connect'], libraryFetch, ['import']]);
+        });
+        test(`${provider} ${target}: the configured ID matches with an empty or outdated username`, async () => {
+            for (const configuredUsername of ['', 'old-player']) {
+                const { click, events, element } = loadSync(provider, target, { configuredUsername, configuredAccountId: 'account-1' });
+                await click();
+                assert.deepEqual(events, [['sync-start'], accountFetch, libraryFetch, ['import'], ['queued']]);
+                assert.equal(element.getAttribute('data-username'), 'player');
+            }
+        });
+        test(`${provider} ${target}: failed connection stops sync before import`, async () => {
+            const { run, events } = loadSync(provider, target, { connectError: 'connection failed' });
+            await assert.rejects(run(), /connection failed/);
+            assert.deepEqual(events, provider === 'steam'
+                ? [accountFetch, ['confirm'], libraryFetch, ['connect']]
+                : [accountFetch, ['confirm'], ['connect']]);
+        });
+        if (provider === 'nintendo' || provider === 'playstation') {
+            test(`${provider} ${target}: the same live account ID allows a changed username`, async () => {
+                const { run, events } = loadSync(provider, target, { libraryUsername: 'new-player' });
+                await run('player', 'account-1');
                 assert.deepEqual(events, [accountFetch, libraryFetch, ['import']]);
             });
-            test(`${provider} ${target}: failed connection prevents library fetch`, async () => {
-                const { run, events } = loadSync(provider, target, { connectError: 'connection failed' });
-                await assert.rejects(run(), /connection failed/);
-                assert.deepEqual(events, [accountFetch, ['confirm'], ['connect']]);
-            });
-        }
-        if (provider === 'nintendo' || provider === 'playstation') {
             test(`${provider} ${target}: account switch during fetch prevents import`, async () => {
                 const { run, events } = loadSync(provider, target, { libraryAccountId: 'account-2' });
                 await assert.rejects(run('player', 'account-1'), /account changed during/);
@@ -281,6 +354,8 @@ for (const [provider, targets] of Object.entries(providers)) {
         assert.equal(events.some(([type]) => ['sync-start', 'queued', 'reset', 'unmark'].includes(type)), false);
         assert.equal(posts.length, 2);
         assert.ok(posts[1].payload.data);
+        assert.equal(element.getAttribute('data-account-id'), 'account-1');
+        assert.equal(element.getAttribute('data-username'), 'player');
         assert.equal(element.dataset.ggdealsSyncBusy, '0');
         assert.equal(element.classList.contains('syncing'), false);
         assert.equal(element.classList.contains('connected'), true);
@@ -299,6 +374,98 @@ test('Nintendo: configured username is never attached to a different account ID'
     await run('old-player', 'account-2');
     assert.equal(posts[0].payload.username, '');
     assert.equal(posts[0].payload.overwrite, true);
+});
+
+test('Steam: a missing store session opens Steam and retries account lookup before reading userdata', async () => {
+    const { click, events, posts } = loadSync('steam', 'wishlist', {
+        configuredAccountId: '76561198000000001', openSteam: true,
+        steamAccounts: [
+            { ok: false, error: 'Could not extract Steam account info from application_config[data-userinfo]' },
+            { ok: true, data: { account_name: 'player', steamid: '76561198000000001' } }
+        ]
+    });
+    await click();
+    assert.deepEqual(events, [
+        ['sync-start'], ['fetch', 'FETCH_STEAM_ACCOUNT_NAME'], ['login-dialog'], ['open-tab', 'https://store.steampowered.com/login/'],
+        ['fetch', 'FETCH_STEAM_ACCOUNT_NAME'], ['fetch', 'FETCH_STEAM_USERDATA'], ['import'], ['queued']
+    ]);
+    assert.equal(posts[0].payload.accountId, '76561198000000001');
+});
+
+test('Steam: unavailable userdata after consent prevents connecting the account', async () => {
+    const { run, events } = loadSync('steam', 'ignorelist', { libraryError: 'HTTP 503' });
+    await assert.rejects(run(), /HTTP 503/);
+    assert.deepEqual(events, [['fetch', 'FETCH_STEAM_ACCOUNT_NAME'], ['confirm'], ['fetch', 'FETCH_STEAM_USERDATA']]);
+});
+
+const psAccountId = '9007199254740993123';
+function psPage(accountId, onlineId, apolloState) {
+    const props = { appProps: { session: { userData: { accountId, onlineId } } }, apolloState };
+    return new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props })}</script>`);
+}
+
+for (const target of ['collection', 'wishlist']) {
+    test(`PlayStation ${target}: a different account cannot borrow the configured online ID`, async () => {
+        const { run, posts } = loadSync('playstation', target, { username: null });
+        await assert.rejects(run('OldOnlineID', 'account-2'), /PlayStation username is missing/);
+        assert.deepEqual(posts, []);
+    });
+
+    test(`PlayStation ${target}: the widget and background preserve the account ID and importer payload`, async () => {
+        const urls = [];
+        const { click, posts, events, element } = loadSync('playstation', target, {
+            configuredAccountId: psAccountId, configuredUsername: 'OldOnlineID',
+            fetch: async (url) => {
+                urls.push(url);
+                if (target === 'wishlist') return psPage(psAccountId, 'CurrentOnlineID', psWishlist);
+                const last = new URL(url).searchParams.get('page') === '2';
+                return psPage(psAccountId, 'CurrentOnlineID', {
+                    ROOT_QUERY: {
+                        'purchasedTitlesRetrieve({})': {
+                            games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, totalCount: 2, isLast: last }
+                        }
+                    }
+                });
+            }
+        });
+        await click();
+        const page = target === 'collection' ? 'recently-purchased' : 'wishlist';
+        const baseUrl = `https://library.playstation.com/${page}`;
+        assert.deepEqual(urls, target === 'collection' ? [baseUrl, baseUrl, `${baseUrl}?page=2`] : [baseUrl, baseUrl]);
+        assert.deepEqual(events, [
+            ['sync-start'], ['fetch', 'FETCH_PLAYSTATION_ACCOUNT'], ['fetch', providers.playstation[target]], ['import'], ['queued']
+        ]);
+        assert.deepEqual(asJson(posts), [{
+            action: 'import',
+            url: target === 'collection'
+                ? 'https://gg.deals/extensionImport/psCollection/'
+                : 'https://gg.deals/extensionImport/psWishlist/',
+            payload: {
+                version: 'test', username: 'CurrentOnlineID', accountId: psAccountId,
+                data: target === 'collection' ? [{ games: psGames }] : psWishlist
+            }
+        }]);
+        assert.equal(element.getAttribute('data-account-id'), psAccountId);
+        assert.equal(element.getAttribute('data-username'), 'CurrentOnlineID');
+    });
+}
+
+test('PlayStation collection: a later background page for a different account prevents importing mixed data', async () => {
+    const { run, posts } = loadSync('playstation', 'collection', {
+        configuredAccountId: psAccountId,
+        fetch: async (url) => {
+            const last = new URL(url).searchParams.get('page') === '2';
+            return psPage(last ? '9007199254740993124' : psAccountId, 'CurrentOnlineID', {
+                ROOT_QUERY: {
+                    'purchasedTitlesRetrieve({})': {
+                        games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, totalCount: 2, isLast: last }
+                    }
+                }
+            });
+        }
+    });
+    await assert.rejects(run(), /PlayStation account changed during collection sync/);
+    assert.deepEqual(posts, []);
 });
 
 test('Epic: an expired store session shows the login dialog without queuing an import or generic error', async () => {

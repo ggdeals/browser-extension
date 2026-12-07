@@ -10,8 +10,7 @@ type AccountSyncOptions = {
     serviceName: string;
     account: SyncAccount;
     accountLabel: string;
-    configuredUsername: string;
-    configuredAccountId?: string;
+    configuredAccountId: string;
     connectUrl: string | null;
     // Some importers bind the confirmed account together with the collection.
     connectOnImport?: boolean;
@@ -23,16 +22,13 @@ export function createAccountSync({
     serviceName,
     account,
     accountLabel,
-    configuredUsername,
-    configuredAccountId = '',
+    configuredAccountId,
     connectUrl,
     connectOnImport = false,
     postData
 }: AccountSyncOptions) {
-    const hasConfiguredAccount = Boolean(configuredAccountId || configuredUsername);
-    const hasMatchingAccount = configuredAccountId
-        ? configuredAccountId === account.accountId
-        : Boolean(configuredUsername) && configuredUsername === account.username;
+    const hasConfiguredAccount = Boolean(configuredAccountId);
+    const hasMatchingAccount = hasConfiguredAccount && configuredAccountId === account.accountId;
     let didConfirmAccount = false;
     let didConnectAccount = false;
 

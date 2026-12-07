@@ -18,6 +18,7 @@ import {
     markSourceNewViaPageSyncWidget,
     markSourceQueuedViaPageSyncWidget,
     persistTrimmedAttribute,
+    readConfiguredAccountIdFromElement,
     readTrimmedAttribute,
     resetSourceStateViaPageSyncWidget,
     restoreSyncElementSnapshot,
@@ -102,10 +103,6 @@ export function readConfiguredUsernameFromElement(element: Element): string {
     return readTrimmedAttribute(element, 'data-username');
 }
 
-export function readConfiguredAccountIdFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-account-id');
-}
-
 function persistUsernameOnElement(element: Element, username: string): void {
     persistTrimmedAttribute(element, 'data-username', username);
 }
@@ -175,7 +172,7 @@ export async function requestAuthRecovery(): Promise<boolean> {
     return true;
 }
 
-async function acquireAccountSession(configuredUsername: string): Promise<EpicAccountSession> {
+async function acquireAccountSession(configuredUsername: string, configuredAccountId: string): Promise<EpicAccountSession> {
     const response = await sendRuntimeMessage<RuntimeMessageResponse>({
         type: 'FETCH_EPIC_TOKEN',
         forceFresh: true
@@ -191,7 +188,7 @@ async function acquireAccountSession(configuredUsername: string): Promise<EpicAc
 
     const tokenDisplayName = typeof token.displayName === 'string' ? token.displayName.trim() : '';
     const accountId = typeof token.account_id === 'string' ? token.account_id.trim() : '';
-    const username = tokenDisplayName || configuredUsername;
+    const username = tokenDisplayName || (configuredAccountId === accountId ? configuredUsername : '');
 
     if (!accountId) {
         throw new Error('Epic account ID is missing in token response');
@@ -237,12 +234,11 @@ async function syncLibraryByImportUrl(
     connectUrl: string | null = null,
     configuredAccountId = ''
 ): Promise<SyncedAccount> {
-    const { accessToken, accountId, username } = await acquireAccountSession(configuredUsername);
+    const { accessToken, accountId, username } = await acquireAccountSession(configuredUsername, configuredAccountId);
     const accountSync = createAccountSync({
         serviceName: 'Epic',
         account: { accountId, username },
         accountLabel: username || 'Epic account',
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         postData: async (url, payload) => { await sendMessageToServer(url, payload as JSON); }

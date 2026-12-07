@@ -1,26 +1,22 @@
 import SteamIntegration, {
-    readConfiguredUsernameFromElement as readConfiguredSteamUsername,
     STEAM_IGNORELIST_FALLBACK_BUTTON_IDS,
     STEAM_WISHLIST_FALLBACK_BUTTON_IDS,
     syncCollectionByImportUrl as syncSteamCollectionByImportUrl
 } from './integrations/steam';
 import EpicIntegration, {
     isAuthorizationCodeMissingError as isEpicAuthorizationCodeMissingError,
-    readConfiguredAccountIdFromElement as readConfiguredEpicAccountId,
     readConfiguredUsernameFromElement as readConfiguredEpicUsername,
     requestAuthRecovery as requestEpicAuthRecovery,
     syncCollectionByImportUrl as syncEpicCollectionByImportUrl
 } from './integrations/epic';
 import PlayStationIntegration, {
     isAuthRequiredError as isPlayStationAuthRequiredError,
-    readConfiguredAccountIdFromElement as readConfiguredPlayStationAccountId,
     readConfiguredUsernameFromElement as readConfiguredPlayStationUsername,
     requestAuthRecovery as requestPlayStationAuthRecovery,
     syncWishlistByImportUrl as syncPlayStationWishlistByImportUrl
 } from './integrations/playstation';
 import NintendoIntegration, {
     isAuthRequiredError as isNintendoAuthRequiredError,
-    readConfiguredAccountIdFromElement as readConfiguredNintendoAccountId,
     readConfiguredUsernameFromElement as readConfiguredNintendoUsername,
     requestAuthRecovery as requestNintendoAuthRecovery,
     syncCollectionByImportUrl as syncNintendoCollectionByImportUrl
@@ -28,9 +24,7 @@ import NintendoIntegration, {
 import XboxIntegration, {
     connectAccountByUrl as connectXboxAccountByUrl,
     disconnectAccount as disconnectXboxAccount,
-    getSyncErrorMessage as getXboxSyncErrorMessage,
-    readConfiguredAccountIdFromElement as readConfiguredXboxAccountId,
-    readConfiguredUsernameFromElement as readConfiguredXboxUsername
+    getSyncErrorMessage as getXboxSyncErrorMessage
 } from './integrations/xbox';
 import {
     EPIC_GAMES_COLLECTION_SYNC_BUTTON_ID,
@@ -53,6 +47,7 @@ import { XBOX_SYNC_ERROR_MESSAGES } from './utils/sync-error-messages';
 import {
     bindSyncPaginationProgressDescription,
     isSyncCanceledError,
+    readConfiguredAccountIdFromElement,
     refreshExtensionSettingsPopupViaPage,
     showErrorToast
 } from './utils/sync-helpers';
@@ -256,48 +251,50 @@ function bindSettingsProviderSyncActions(container: Element): void {
             host.textContent = 'Connecting...';
             const stopSyncProgress = bindSyncPaginationProgressDescription(host, provider);
             try {
+                const configuredAccountId = readConfiguredAccountIdFromElement(host);
                 if (provider === STEAM_SOURCE_ID) {
-                    const configuredUsername = readConfiguredSteamUsername(host);
-                    await syncSteamCollectionByImportUrl(connectUrl, configuredUsername, connectUrl);
+                    const syncedAccount = await syncSteamCollectionByImportUrl(
+                        connectUrl,
+                        configuredAccountId,
+                        connectUrl
+                    );
+                    host.setAttribute('data-username', syncedAccount.username);
+                    host.setAttribute('data-account-id', syncedAccount.accountId);
                 } else if (provider === EPIC_SOURCE_ID) {
                     const configuredEpicUsername = readConfiguredEpicUsername(host);
-                    const configuredEpicAccountId = readConfiguredEpicAccountId(host);
                     const syncedAccount = await syncEpicCollectionByImportUrl(
                         connectUrl,
                         configuredEpicUsername,
                         connectUrl,
-                        configuredEpicAccountId
+                        configuredAccountId
                     );
                     host.setAttribute('data-username', syncedAccount.username);
                     host.setAttribute('data-account-id', syncedAccount.accountId);
                 } else if (provider === PLAYSTATION_SOURCE_ID) {
                     const configuredPlayStationUsername = readConfiguredPlayStationUsername(host);
-                    const configuredPlayStationAccountId = readConfiguredPlayStationAccountId(host);
                     const syncedAccount = await syncPlayStationWishlistByImportUrl(
                         connectUrl,
                         configuredPlayStationUsername,
                         undefined,
                         connectUrl,
-                        configuredPlayStationAccountId
+                        configuredAccountId
                     );
                     host.setAttribute('data-username', syncedAccount.username);
                     host.setAttribute('data-account-id', syncedAccount.accountId);
                 } else if (provider === NINTENDO_SOURCE_ID) {
                     const configuredNintendoUsername = readConfiguredNintendoUsername(host);
-                    const configuredNintendoAccountId = readConfiguredNintendoAccountId(host);
                     const syncedAccount = await syncNintendoCollectionByImportUrl(
                         connectUrl,
                         configuredNintendoUsername,
                         connectUrl,
-                        configuredNintendoAccountId
+                        configuredAccountId
                     );
                     host.setAttribute('data-username', syncedAccount.username);
                     host.setAttribute('data-account-id', syncedAccount.accountId);
                 } else if (provider === XBOX_SOURCE_ID) {
                     const syncedAccount = await connectXboxAccountByUrl(
                         connectUrl,
-                        readConfiguredXboxUsername(host),
-                        readConfiguredXboxAccountId(host)
+                        configuredAccountId
                     );
                     host.setAttribute('data-username', syncedAccount.username);
                     host.setAttribute('data-account-id', syncedAccount.accountId);

@@ -19,6 +19,7 @@ import {
     markSourceNewViaPageSyncWidget,
     markSourceQueuedViaPageSyncWidget,
     persistTrimmedAttribute,
+    readConfiguredAccountIdFromElement,
     readTrimmedAttribute,
     resetSourceStateViaPageSyncWidget,
     restoreSyncElementSnapshot,
@@ -108,10 +109,6 @@ function isPlayStationWishlistEmpty(data: unknown): boolean {
 
 export function readConfiguredUsernameFromElement(element: Element): string {
     return readTrimmedAttribute(element, 'data-username');
-}
-
-export function readConfiguredAccountIdFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-account-id');
 }
 
 function persistAccountOnSyncElements(account: PlayStationAccount): void {
@@ -235,7 +232,8 @@ async function fetchCollectionData(collectionUrl = PLAYSTATION_COLLECTION_URL): 
 
 async function acquireAccountInfo(
     accountUrl: string,
-    configuredUsername: string
+    configuredUsername: string,
+    configuredAccountId: string
 ): Promise<PlayStationAccount> {
     console.log('[gg.deals-extension] Fetching PlayStation account data before library data');
     const response = await sendRuntimeMessage<RuntimeMessageResponse>({
@@ -250,7 +248,7 @@ async function acquireAccountInfo(
     const accountData = (response.data as PlayStationAccountPayload | undefined) ?? {};
     const accountId = typeof accountData.accountId === 'string' ? accountData.accountId.trim() : '';
     const onlineId = typeof accountData.onlineId === 'string' ? accountData.onlineId.trim() : '';
-    const username = onlineId || configuredUsername;
+    const username = onlineId || (configuredAccountId === accountId ? configuredUsername : '');
 
     if (!accountId) {
         throw new Error('PlayStation account ID is missing in account response');
@@ -270,12 +268,11 @@ export async function syncCollectionByImportUrl(
     connectUrl: string | null = null,
     configuredAccountId = ''
 ): Promise<PlayStationAccount> {
-    const account = await acquireAccountInfo(collectionUrl, configuredUsername);
+    const account = await acquireAccountInfo(collectionUrl, configuredUsername, configuredAccountId);
     const accountSync = createAccountSync({
         serviceName: 'PlayStation',
         account,
         accountLabel: `${account.username} (ID: ${account.accountId})`,
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         postData: postImportDataWithFallback
@@ -291,7 +288,7 @@ export async function syncCollectionByImportUrl(
         throw new Error('PlayStation account changed during collection sync');
     }
 
-    if (onlineId && onlineId !== account.username) {
+    if (!accountId && onlineId && onlineId !== account.username) {
         throw new Error('PlayStation username changed during collection sync');
     }
 
@@ -323,12 +320,11 @@ export async function syncWishlistByImportUrl(
     connectUrl: string | null = null,
     configuredAccountId = ''
 ): Promise<PlayStationAccount> {
-    const account = await acquireAccountInfo(wishlistUrl, configuredUsername);
+    const account = await acquireAccountInfo(wishlistUrl, configuredUsername, configuredAccountId);
     const accountSync = createAccountSync({
         serviceName: 'PlayStation',
         account,
         accountLabel: `${account.username} (ID: ${account.accountId})`,
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         postData: postImportDataWithFallback
@@ -344,7 +340,7 @@ export async function syncWishlistByImportUrl(
         throw new Error('PlayStation account changed during wishlist sync');
     }
 
-    if (onlineId && onlineId !== account.username) {
+    if (!accountId && onlineId && onlineId !== account.username) {
         throw new Error('PlayStation username changed during wishlist sync');
     }
 

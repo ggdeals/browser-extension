@@ -729,7 +729,7 @@ function decodeHtmlAttributeValue(value: string): string {
     .replace(/&nbsp;/gi, ' ');
 }
 
-function extractSteamAccountName(html: string): SteamAccountInfo | null {
+function extractSteamAccountInfo(html: string): SteamAccountInfo | null {
   const applicationConfigMatch = html.match(/<div[^>]*id=["']application_config["'][^>]*data-userinfo="([\s\S]*?)"[^>]*>/i);
   if (!applicationConfigMatch?.[1]) {
     return null;
@@ -1179,9 +1179,11 @@ async function fetchPlaystationCollectionWithPagination(url: string, reportProgr
     const nextDataPayload = extractPlaystationNextDataPayload(html);
     const pageData = extractPlaystationCollectionPageData(nextDataPayload);
 
-    if (!accountId) {
-      accountId = extractPlaystationAccountId(nextDataPayload);
+    const pageAccountId = extractPlaystationAccountId(nextDataPayload);
+    if (accountId && pageAccountId && pageAccountId !== accountId) {
+      throw new Error('PlayStation account changed during collection sync');
     }
+    accountId ??= pageAccountId;
     if (!onlineId) {
       onlineId = extractPlaystationOnlineId(nextDataPayload);
     }
@@ -2396,7 +2398,7 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       console.log(html);
       console.log('[gg.deals-extension][background] FETCH_STEAM_ACCOUNT_NAME html content end');
 
-      const accountInfo = extractSteamAccountName(html);
+      const accountInfo = extractSteamAccountInfo(html);
       if (!accountInfo) {
         throw new Error('Could not extract Steam account info from application_config[data-userinfo]');
       }

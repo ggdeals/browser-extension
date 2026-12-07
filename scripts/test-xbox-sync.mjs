@@ -903,10 +903,10 @@ function contentFixture(options = {}) {
         throw new Error(`Unexpected import ${name}`);
     }, { window: { location }, Date: { now: () => now }, setTimeout: (callback) => setTimeout(callback, 0) });
     return { events, prompts, consentPrompts, openedUrls,
-        run: (name = '', id = '', connectUrl = null, syncOptions = {}) =>
-            sync.syncCollectionByImportUrl(options.importUrl ?? '/extensionImport/xboxCollection/', name, connectUrl, id, syncOptions),
-        connect: (url = '/connect', name = '', id = '', syncOptions = {}) =>
-            sync.connectAccountByUrl(url, name, id, syncOptions)
+        run: (id = '', connectUrl = null, syncOptions = {}) =>
+            sync.syncCollectionByImportUrl(options.importUrl ?? '/extensionImport/xboxCollection/', id, connectUrl, syncOptions),
+        connect: (url = '/connect', id = '', syncOptions = {}) =>
+            sync.connectAccountByUrl(url, id, syncOptions)
     };
 }
 
@@ -930,9 +930,9 @@ test('Xbox: two collection views without a grant share sign-in and each send a c
     };
     const first = contentFixture({ runtime });
     const second = contentFixture({ runtime });
-    const firstSync = first.run('Player', accountId, '/connect');
+    const firstSync = first.run(accountId, '/connect');
     await firstStarted.promise;
-    const results = await Promise.all([firstSync, second.run('Player', accountId, '/connect')]);
+    const results = await Promise.all([firstSync, second.run(accountId, '/connect')]);
     assert.equal(background.tabs.length, 1);
     assert.equal(starts[0].authorizationId, starts[1].authorizationId);
     assert.notEqual(starts[0].requestId, starts[1].requestId);
@@ -967,8 +967,8 @@ test('Xbox: cancelling one content-script sync does not cancel a second tab shar
     const first = contentFixture({ runtime });
     const second = contentFixture({ runtime });
     const results = await Promise.allSettled([
-        first.run('Player', accountId, '/connect', { signal: controller.signal }),
-        second.run('Player', accountId, '/connect')
+        first.run(accountId, '/connect', { signal: controller.signal }),
+        second.run(accountId, '/connect')
     ]);
     assert.equal(results[0].status, 'rejected');
     assert.match(results[0].reason.message, /Sync canceled:/);
@@ -996,7 +996,7 @@ test('Xbox: changing the GG.deals link requires fresh Microsoft authorization ev
         }
         return background.send(message);
     } });
-    await f.run(secondAccount.username, secondAccount.accountId, '/connect');
+    await f.run(secondAccount.accountId, '/connect');
     assert.equal(f.prompts.length, 1);
     assert.equal(f.prompts[0].confirmButtonText, 'Sign in to Xbox');
     assert.equal(f.consentPrompts.length, 0);
@@ -1011,7 +1011,7 @@ test('Xbox: refreshing through the Origin retry finishes sync without prompting 
         if (url.href === 'https://login.live.com/oauth20_token.srf' && config.headers.Origin !== '') return originRejection();
     } });
     const f = contentFixture({ runtime: message => background.send(message) });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.equal(f.prompts.length, 0);
     assert.equal(f.consentPrompts.length, 0);
     assert.equal(background.tabs.length, 0);
@@ -1024,7 +1024,7 @@ test('Xbox: refreshing through the Origin retry finishes sync without prompting 
 test('Xbox: declining reauthorization after a GG.deals account change exposes no stored account and imports nothing', async () => {
     const background = backgroundFixture({ state: tokenState() });
     const f = contentFixture({ runtime: message => background.send(message), loginConfirmed: false });
-    await assert.rejects(f.run('Second player', '2533274790000002', '/connect'), /Sync canceled:/);
+    await assert.rejects(f.run('2533274790000002', '/connect'), /Sync canceled:/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login']);
     assert.equal(f.consentPrompts.length, 0);
     assert.equal(JSON.stringify(f.prompts).includes(accountId), false);
@@ -1034,7 +1034,7 @@ test('Xbox: declining reauthorization after a GG.deals account change exposes no
 test('Xbox: a browser-account switch confirms the account and the Microsoft sign-in before saving, authorization and fetching', async () => {
     const otherAccount = { accountId: '2533274790000002', username: '<Other player>' };
     const f = contentFixture({ browserAccount: otherAccount, authorizedAccount: otherAccount });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.deepEqual(f.events.slice(0, 7), ['FETCH_XBOX_ACCOUNT', 'consent', 'login', {
             url: 'https://gg.deals/connect', payload: { version: 'test', ...otherAccount, overwrite: true }
         }, 'START_XBOX_AUTHORIZATION', 'POLL_XBOX_AUTHORIZATION', 'CANCEL_XBOX_AUTHORIZATION']);
@@ -1078,13 +1078,13 @@ test('Xbox: home session switches A to B and back to A replace the grant/cache a
         return background.send(message);
     } });
 
-    await f.run(first.username, first.accountId, '/connect');
+    await f.run(first.accountId, '/connect');
     browserAccount = second;
-    await f.run(first.username, first.accountId, '/connect');
+    await f.run(first.accountId, '/connect');
     assert.equal(background.state().xuid, second.accountId);
     assert.equal(background.state().refreshToken, `SECRET_REFRESH_${second.accountId}`);
     browserAccount = first;
-    await f.run(second.username, second.accountId, '/connect');
+    await f.run(second.accountId, '/connect');
     assert.equal(background.state().xuid, first.accountId);
     assert.equal(background.state().refreshToken, `SECRET_REFRESH_${first.accountId}`);
 
@@ -1107,7 +1107,7 @@ test('Xbox: rejecting the browser-account switch leaves the existing grant alone
     const background = backgroundFixture({ state: tokenState(),
         browserAccount: { accountId: '2533274790000002', username: 'Other player' } });
     const f = contentFixture({ runtime: (message) => background.send(message), consent: false });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /Sync canceled:/);
+    await assert.rejects(f.run(accountId, '/connect'), /Sync canceled:/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'consent']);
     assert.equal(background.state().accessToken, 'SECRET_ACCESS');
     assert.equal(background.state().xuid, accountId);
@@ -1115,17 +1115,17 @@ test('Xbox: rejecting the browser-account switch leaves the existing grant alone
 
 test('Xbox: browser and token accounts are compared by XUID rather than gamertag', async () => {
     const sameId = contentFixture({ browserAccount: { accountId, username: 'Renamed player' } });
-    await sameId.run('Player', accountId);
+    await sameId.run(accountId);
     assert.equal(sameId.events.includes('login'), false);
     assert.equal(sameId.events.includes('consent'), false);
     const otherId = contentFixture({ browserAccount: { accountId: '2533274790000002', username: 'Player' }, consent: false });
-    await assert.rejects(otherId.run('Player', accountId), /Sync canceled:/);
+    await assert.rejects(otherId.run(accountId), /Sync canceled:/);
     assert.deepEqual(otherId.events, ['FETCH_XBOX_ACCOUNT', 'consent']);
 });
 
 test('Xbox: authenticating a different account than the detected Xbox.com session cannot import the old collection', async () => {
     const f = contentFixture({ browserAccount: { accountId: '2533274790000002', username: 'Other player' } });
-    await assert.rejects(f.run('Player', accountId, '/connect'), { message: 'XBOX_BROWSER_ACCOUNT_MISMATCH' });
+    await assert.rejects(f.run(accountId, '/connect'), { message: 'XBOX_BROWSER_ACCOUNT_MISMATCH' });
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'consent', 'login', { url: 'https://gg.deals/connect',
         payload: { version: 'test', accountId: '2533274790000002', username: 'Other player', overwrite: true } }, 'START_XBOX_AUTHORIZATION',
         'POLL_XBOX_AUTHORIZATION', 'CANCEL_XBOX_AUTHORIZATION']);
@@ -1134,7 +1134,7 @@ test('Xbox: authenticating a different account than the detected Xbox.com sessio
 test('Xbox: a matching tile account renews a grant for the browser XUID without account consent or reconnect', async () => {
     const otherAccount = { accountId: '2533274790000002', username: 'Other player' };
     const f = contentFixture({ browserAccount: otherAccount, authorizedAccount: otherAccount });
-    await f.run(otherAccount.username, otherAccount.accountId, '/connect');
+    await f.run(otherAccount.accountId, '/connect');
     assert.deepEqual(f.events.slice(0, 5), ['FETCH_XBOX_ACCOUNT', 'login', 'START_XBOX_AUTHORIZATION',
         'POLL_XBOX_AUTHORIZATION', 'CANCEL_XBOX_AUTHORIZATION']);
     assert.equal(f.consentPrompts.length, 0);
@@ -1148,7 +1148,7 @@ test('Xbox: authorization can refresh a confirmed gamertag without confirming th
     const browserAccount = { accountId: '2533274790000002', username: 'Other player' };
     const authorizedAccount = { ...browserAccount, username: 'Renamed player' };
     const f = contentFixture({ browserAccount, authorizedAccount });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.equal(f.consentPrompts.length, 1);
     assert.equal(f.prompts.length, 1);
     const posts = f.events.filter((event) => typeof event === 'object');
@@ -1178,7 +1178,7 @@ test('Xbox: the accepted account is saved for settings while Microsoft sign-in i
         if (type === 'FETCH_XBOX_COLLECTION_PAGE') return { ok: true, data: { ...otherAccount, items: [item], continuationToken: null } };
         throw new Error(`Unexpected request: ${type}`);
     } });
-    const sync = f.run('Player', accountId, '/connect');
+    const sync = f.run(accountId, '/connect');
     await authorizing.promise;
     const settingsWhileSigningIn = clone(savedAccount);
     const fetchedBeforeSignIn = f.events.includes('FETCH_XBOX_COLLECTION_PAGE');
@@ -1193,14 +1193,14 @@ test('Xbox: the accepted account is saved for settings while Microsoft sign-in i
 test('Xbox: declining the Microsoft sign-in after an account switch saves nothing', async () => {
     const otherAccount = { accountId: '2533274790000002', username: 'Other player' };
     const f = contentFixture({ browserAccount: otherAccount, authorizedAccount: otherAccount, loginConfirmed: false });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /Sync canceled:/);
+    await assert.rejects(f.run(accountId, '/connect'), /Sync canceled:/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'consent', 'login']);
 });
 
 test('Xbox: a failed account save stops Microsoft authorization and collection fetching', async () => {
     const otherAccount = { accountId: '2533274790000002', username: 'Other player' };
     const f = contentFixture({ browserAccount: otherAccount, authorizedAccount: otherAccount, connectError: 'HTTP 500' });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /HTTP 500/);
+    await assert.rejects(f.run(accountId, '/connect'), /HTTP 500/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'consent', 'login', { url: 'https://gg.deals/connect',
         payload: { version: 'test', ...otherAccount, overwrite: true } }]);
 });
@@ -1210,13 +1210,13 @@ test('Xbox: the home sign-in/logout/sign-in cycle blocks collection requests onl
     const background = backgroundFixture({ state: tokenState(), browserAccount: () =>
         fetchXboxBrowserAccount(async () => profileResponse({ user })) });
     const f = contentFixture({ runtime: message => background.send(message) });
-    await f.run('Player', accountId);
+    await f.run(accountId);
     const requestsBeforeLogout = background.events.filter(event => event.url?.hostname === 'collections.mp.microsoft.com').length;
     assert.equal(requestsBeforeLogout, 1);
     f.events.length = 0;
     user = { isSignedIn: false, userAgeGatingInfo: { type: 0 }, contactPreferences: { type: 0 },
         familyInfo: { type: 0 }, isDefaultUserAgeGatingInfo: false };
-    await assert.rejects(f.run('Player', accountId), /Sync canceled: Xbox\.com sign-in required/);
+    await assert.rejects(f.run(accountId), /Sync canceled: Xbox\.com sign-in required/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login', 'OPEN_URL_IN_NEW_TAB']);
     assert.equal(f.prompts[0].confirmButtonText, 'Open Xbox.com');
     assert.deepEqual(f.openedUrls, ['https://www.xbox.com/']);
@@ -1225,7 +1225,7 @@ test('Xbox: the home sign-in/logout/sign-in cycle blocks collection requests onl
     assert.equal(background.events.filter(event => event.url?.hostname === 'collections.mp.microsoft.com').length, requestsBeforeLogout);
     assert.equal(background.state().refreshToken, 'SECRET_REFRESH');
     user = { isSignedIn: true, userInfo: { xuid: accountId, gamerTag: 'Player' } };
-    await f.run('Player', accountId);
+    await f.run(accountId);
     assert.equal(f.events.includes('START_XBOX_AUTHORIZATION'), false);
     const posts = f.events.filter(event => typeof event === 'object');
     assert.equal(posts.length, 1);
@@ -1248,14 +1248,14 @@ for (const signedInAfterOpening of [false, true]) {
         const imported = () => f.events.filter(event => typeof event === 'object' && event.payload.complete).length;
         // A fresh Microsoft sign-in can authorize this sync independently of
         // Xbox.com's cookies. It does not make later session checks optional.
-        await f.run('Player', accountId, '/connect');
+        await f.run(accountId, '/connect');
         assert.equal(imported(), 1);
         assert.equal(background.state().refreshToken, 'SECRET_REFRESH_ROTATED');
-        await assert.rejects(f.run('Player', accountId, '/connect'), /Sync canceled: Xbox\.com sign-in required/);
+        await assert.rejects(f.run(accountId, '/connect'), /Sync canceled: Xbox\.com sign-in required/);
         assert.deepEqual(f.openedUrls, ['https://www.xbox.com/']);
         signedIn = signedInAfterOpening;
         for (let attempt = 0; attempt < 3; attempt++) {
-            const sync = f.run('Player', accountId, '/connect');
+            const sync = f.run(accountId, '/connect');
             if (signedInAfterOpening) await sync;
             else await assert.rejects(sync, /Sync canceled: Xbox\.com sign-in required/);
             assert.equal(imported(), signedInAfterOpening ? attempt + 2 : 1);
@@ -1271,7 +1271,7 @@ for (const signedInAfterOpening of [false, true]) {
 test('Xbox: an unreadable session keeps a usable grant and stops before authorization or collection fetching', async () => {
     const background = backgroundFixture({ state: tokenState(), browserError: 'XBOX_BROWSER_SESSION_UNAVAILABLE' });
     const f = contentFixture({ runtime: message => background.send(message) });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /Sync canceled: Xbox.com session could not be verified/);
+    await assert.rejects(f.run(accountId, '/connect'), /Sync canceled: Xbox.com session could not be verified/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login', 'OPEN_URL_IN_NEW_TAB']);
     assert.equal(f.prompts.length, 1);
     assert.equal(f.prompts[0].confirmButtonText, 'Open Xbox.com');
@@ -1287,7 +1287,7 @@ for (const expectedAccountId of [accountId, '2533274790000002']) {
     test(`Xbox: declining session recovery imports nothing (${expectedAccountId === accountId ? 'matching' : 'different'} server link)`, async () => {
         const background = backgroundFixture({ state: tokenState(), browserError: 'XBOX_BROWSER_SESSION_UNAVAILABLE' });
         const f = contentFixture({ runtime: message => background.send(message), loginConfirmed: false });
-        await assert.rejects(f.run('Server account', expectedAccountId, '/connect'), /Sync canceled:/);
+        await assert.rejects(f.run(expectedAccountId, '/connect'), /Sync canceled:/);
         assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login']);
         assert.equal(f.prompts[0].confirmButtonText, 'Open Xbox.com');
         assert.equal(f.consentPrompts.length, 0);
@@ -1302,8 +1302,8 @@ test('Xbox: repeated syncs with a readable matching home session do not request 
     const background = backgroundFixture({ state: tokenState(), browserAccount: () => fetchXboxBrowserAccount(async () =>
         profileResponse({ user: { isSignedIn: true, userInfo: { xuid: accountId, gamerTag: 'Player' } } })) });
     const f = contentFixture({ runtime: message => background.send(message) });
-    await f.run('Player', accountId, '/connect');
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.equal(f.events.filter(event => event === 'FETCH_XBOX_ACCOUNT').length, 2);
     assert.equal(f.events.includes('START_XBOX_AUTHORIZATION'), false);
     assert.equal(f.prompts.length, 0);
@@ -1320,8 +1320,8 @@ test('Xbox: signing in once restores a readable home session and subsequent matc
         if (message.type === 'POLL_XBOX_AUTHORIZATION') { signedIn = true; background.advance(5000); }
         return background.send(message);
     } });
-    await f.run('Player', accountId, '/connect');
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.equal(f.prompts.length, 1);
     assert.equal(f.events.filter(event => event === 'START_XBOX_AUTHORIZATION').length, 1);
     assert.equal(f.events.filter(event => event === 'POLL_XBOX_AUTHORIZATION').length, 1);
@@ -1336,13 +1336,13 @@ test('Xbox: successful Microsoft authorization with an unreadable home session d
         return background.send(message);
     } });
     // No initial grant: Microsoft signs in to the already-linked account.
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.equal(background.state().xuid, accountId);
     assert.equal(f.consentPrompts.length, 0);
     assert.equal(f.events.filter(event => typeof event === 'object' && event.payload.complete).length, 1);
     // The same HTML failure persists after success. Do not discard or replace
     // the new grant with another device code, or import without a session check.
-    const retryError = await f.run('Player', accountId, '/connect').then(() => null, error => error);
+    const retryError = await f.run(accountId, '/connect').then(() => null, error => error);
     assert.equal(f.events.filter(event => event === 'START_XBOX_AUTHORIZATION').length, 1);
     assert.match(retryError?.message ?? '', /Sync canceled: Xbox.com session could not be verified/);
     assert.deepEqual(f.prompts.map(prompt => prompt.confirmButtonText), ['Sign in to Xbox', 'Open Xbox.com']);
@@ -1356,9 +1356,9 @@ test('Xbox: recovering an unreadable home session reuses the saved grant without
     const background = backgroundFixture({ state: tokenState(), browserAccount: () => fetchXboxBrowserAccount(async () =>
         profileResponse({ user: readable ? { isSignedIn: true, userInfo: { xuid: accountId, gamerTag: 'Player' } } : {} })) });
     const f = contentFixture({ runtime: message => background.send(message) });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /Sync canceled: Xbox.com session could not be verified/);
+    await assert.rejects(f.run(accountId, '/connect'), /Sync canceled: Xbox.com session could not be verified/);
     readable = true;
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.deepEqual(f.prompts.map(prompt => prompt.confirmButtonText), ['Open Xbox.com']);
     assert.equal(f.events.includes('START_XBOX_AUTHORIZATION'), false);
     assert.equal(f.events.filter(event => typeof event === 'object' && event.payload.complete).length, 1);
@@ -1379,7 +1379,7 @@ for (const consent of [true, false]) {
             if (message.type === 'POLL_XBOX_AUTHORIZATION') { approved = true; background.advance(5000); }
             return background.send(message);
         } });
-        const run = f.run('Player', accountId, '/connect');
+        const run = f.run(accountId, '/connect');
         if (consent) await run;
         else await assert.rejects(run, /Sync canceled:/);
         assert.equal(f.consentPrompts.length, 1);
@@ -1394,7 +1394,7 @@ for (const consent of [true, false]) {
 test('Xbox: signing out of Xbox.com stops the stored grant before its account is shown to another GG.deals link', async () => {
     const background = backgroundFixture({ state: tokenState(), browserAccount: null });
     const f = contentFixture({ runtime: (message) => background.send(message), loginConfirmed: false });
-    await assert.rejects(f.run('Other player', '2533274790000002', '/connect'), /Sync canceled:/);
+    await assert.rejects(f.run('2533274790000002', '/connect'), /Sync canceled:/);
     // A declined prompt opens nothing; no consent shows the grant's gamertag or XUID.
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login']);
     assert.equal(f.consentPrompts.length, 0);
@@ -1407,7 +1407,7 @@ test('Xbox: signing out of Xbox.com stops the stored grant before its account is
 test('Xbox: a token refresh with a signed-out Xbox.com session retains the rotated grant without syncing', async () => {
     const background = backgroundFixture({ state: tokenState({ accessExpiresAt: 1 }), browserAccount: null });
     const f = contentFixture({ runtime: (message) => background.send(message), loginConfirmed: false });
-    await assert.rejects(f.run('Player', accountId), /Sync canceled: Xbox\.com sign-in required/);
+    await assert.rejects(f.run(accountId), /Sync canceled: Xbox\.com sign-in required/);
     const refreshes = background.events.filter((event) => event.url?.href === 'https://login.live.com/oauth20_token.srf');
     assert.equal(refreshes.length, 1);
     assert.equal(refreshes[0].body.grant_type, 'refresh_token');
@@ -1420,7 +1420,7 @@ test('Xbox: an invalid grant still requires sign-in when the Xbox.com session ch
     const background = backgroundFixture({ state: tokenState({ accessExpiresAt: 1 }), browserError: 'XBOX_BROWSER_SESSION_UNAVAILABLE',
         handle: ({ url }) => url.href === 'https://login.live.com/oauth20_token.srf' ? json({ error: 'invalid_grant' }, 400) : undefined });
     const f = contentFixture({ runtime: (message) => background.send(message), loginConfirmed: false });
-    await assert.rejects(f.run('Player', accountId), /Sync canceled:/);
+    await assert.rejects(f.run(accountId), /Sync canceled:/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'login']);
     assert.equal(background.state(), null);
     assert.equal(background.tabs.length, 0);
@@ -1440,7 +1440,7 @@ test('Xbox: a missing grant still requires Microsoft authorization even when the
         if (message.type === 'POLL_XBOX_AUTHORIZATION') { approved = true; background.advance(5000); }
         return background.send(message);
     } });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.deepEqual(f.events.slice(0, 6), ['FETCH_XBOX_ACCOUNT', 'login', 'START_XBOX_AUTHORIZATION',
         'POLL_XBOX_AUTHORIZATION', 'CANCEL_XBOX_AUTHORIZATION', 'consent']);
     assert.equal(background.tabs.length, 1);
@@ -1455,13 +1455,13 @@ test('Xbox: a missing grant still requires Microsoft authorization even when the
 
 test('Xbox: unrelated provider failures do not start sign-in recovery', async () => {
     const f = contentFixture({ runtime: async () => ({ ok: false, error: 'Xbox request failed (HTTP 503)' }) });
-    await assert.rejects(f.run('Player', accountId), /HTTP 503/);
+    await assert.rejects(f.run(accountId), /HTTP 503/);
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT']);
 });
 
 test('Xbox: account-only connection uses shared consent and overwrite rules without fetching a collection', async () => {
     const f = contentFixture();
-    await f.connect('/connect', 'Other player', '999');
+    await f.connect('/connect', '999');
     assert.deepEqual(f.events.slice(0, 7), ['DISCONNECT_XBOX', 'FETCH_XBOX_ACCOUNT', 'login', 'START_XBOX_AUTHORIZATION',
         'POLL_XBOX_AUTHORIZATION', 'CANCEL_XBOX_AUTHORIZATION', 'consent']);
     assert.deepEqual(f.events[7], { url: 'https://gg.deals/connect',
@@ -1500,7 +1500,7 @@ test('Xbox: distinct purchase, Disc2Digital and Games with Gold licenses cross t
             : json({ items: [purchasedLicense, goldLicense].map((license) => ({ ...license, ...excludedItemMetadata })) });
     } });
     const f = contentFixture({ runtime: (message) => background.send(message) });
-    await f.run('Player', accountId);
+    await f.run(accountId);
     const posts = f.events.filter((event) => typeof event === 'object');
     assert.equal(posts.length, 1);
     assert.equal(posts[0].payload.pagesCount, 2);
@@ -1518,7 +1518,7 @@ test('Xbox: malformed metadata on a later page discards the entire snapshot with
             : json({ items: [{ ...discLicense, quantity: '0' }] });
     } });
     const f = contentFixture({ runtime: (message) => background.send(message) });
-    await assert.rejects(f.run('Player', accountId), /invalid collection metadata/);
+    await assert.rejects(f.run(accountId), /invalid collection metadata/);
     assert.equal(f.events.filter((event) => typeof event === 'object').length, 0);
 });
 
@@ -1569,22 +1569,22 @@ test('Xbox: cancellation prevents collection reads and posts', async () => {
     assert.deepEqual(f.events, ['FETCH_XBOX_ACCOUNT', 'consent']);
 });
 
-test('Xbox: matching XUID skips confirmation even after a gamertag rename', async () => {
+test('Xbox: a configured XUID alone skips confirmation', async () => {
     const f = contentFixture();
-    await f.run('Old gamertag', accountId);
+    await f.run(accountId);
     assert.equal(f.events.includes('consent'), false);
 });
 
-test('Xbox: a different XUID prompts even when the configured gamertag matches, then connects in the single import', async () => {
+test('Xbox: a different XUID prompts and connects in the single import', async () => {
     const f = contentFixture();
-    await f.run('Player', '999');
+    await f.run('999');
     assert.deepEqual(f.events.slice(0, 2), ['FETCH_XBOX_ACCOUNT', 'consent']);
     assert.equal(f.events.filter((event) => typeof event === 'object').length, 1);
 });
 
 test('Xbox: an optional separate connect endpoint follows the shared confirm/connect/fetch/import order', async () => {
     const f = contentFixture();
-    await f.run('Other player', '999', '/connect');
+    await f.run('999', '/connect');
     assert.equal(f.events[0], 'FETCH_XBOX_ACCOUNT');
     assert.equal(f.events[1], 'consent');
     assert.equal(f.events[2].url, 'https://gg.deals/connect');
@@ -1595,13 +1595,13 @@ test('Xbox: an optional separate connect endpoint follows the shared confirm/con
 
 test('Xbox: failure of a separate account connection prevents collection fetching', async () => {
     const f = contentFixture({ connectError: 'connection failed' });
-    await assert.rejects(f.run('', '', '/connect'), /connection failed/);
+    await assert.rejects(f.run('', '/connect'), /connection failed/);
     assert.equal(f.events.includes('FETCH_XBOX_COLLECTION_PAGE'), false);
 });
 
 test('Xbox: a server account mismatch uses shared consent and reconnect recovery when a connect URL is supplied', async () => {
     const f = contentFixture({ importError: 'Invalid accountId: old-id' });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     const posts = f.events.filter((event) => typeof event === 'object');
     assert.equal(f.events.filter((event) => event === 'consent').length, 1);
     assert.deepEqual(posts.map((post) => post.url), [
@@ -1613,7 +1613,7 @@ test('Xbox: a server account mismatch uses shared consent and reconnect recovery
 
 test('Xbox: import-connected accounts preserve the original error without attempting a missing connect endpoint', async () => {
     const f = contentFixture({ importError: 'Invalid accountId: old-id' });
-    await assert.rejects(f.run('Player', accountId), /Invalid accountId:/);
+    await assert.rejects(f.run(accountId), /Invalid accountId:/);
     assert.equal(f.events.includes('consent'), false);
     assert.equal(f.events.filter((event) => typeof event === 'object').length, 1);
 });
@@ -1634,7 +1634,7 @@ for (const [name, options, error] of [
 test('Xbox: an abort after the last page still prevents import', async () => {
     const f = contentFixture();
     const controller = new AbortController();
-    await assert.rejects(f.run('', '', null, { signal: controller.signal, onProgress: () => controller.abort() }), /Sync canceled:/);
+    await assert.rejects(f.run('', null, { signal: controller.signal, onProgress: () => controller.abort() }), /Sync canceled:/);
     assert.equal(f.events.some((event) => typeof event === 'object'), false);
 });
 
@@ -1929,6 +1929,16 @@ test('Xbox tile: initialization removes the standard sync link and success prese
     assert.equal(f.progressListeners.size, 0);
 });
 
+test('Xbox tile: the same account ID skips consent after a gamertag change', async () => {
+    const f = await tileFixture({ configuredAccountId: accountId, configuredUsername: 'Old gamertag' });
+    const sync = f.click();
+    f.bridge.resolve();
+    await sync;
+    assert.equal(f.prompts.length, 0);
+    assert.equal(f.host.getAttribute('data-username'), 'Player');
+    assert.deepEqual(f.events.slice(-2), ['post', 'queued']);
+});
+
 test('Xbox tile: an invalidated extension context restores the tile without a misleading sync error toast', async () => {
     const f = await tileFixture({ accountError: 'Extension context invalidated.' });
     const sync = f.click();
@@ -2174,10 +2184,13 @@ function settingsPopupFixture({ label = 'Xbox sync', confirmed = true, needsLogi
         STEAM_SOURCE_ID: 64, EPIC_SOURCE_ID: 128, PLAYSTATION_SOURCE_ID: 256, NINTENDO_SOURCE_ID: 512, XBOX_SOURCE_ID: 32,
         XBOX_COLLECTION_TIMEOUT_MS: 600000
     };
+    const { readConfiguredAccountIdFromElement } = load('../src/utils/sync-helpers.ts', () => ({ default: {} }), {
+        chrome: { runtime: { getURL: (path) => `extension://${path}` } }
+    });
     const helpers = {
         toErrorMessage: (error) => error.message,
         readServerErrorCode: (error) => error?.serverCode ?? error?.code ?? null,
-        readTrimmedAttribute: (element, name) => element.getAttribute(name)?.trim() ?? '',
+        readConfiguredAccountIdFromElement,
         lookForElement: () => new Promise(() => {}),
         isSyncCanceledError: (error) => error.message.includes('Sync canceled:'),
         bindSyncPaginationProgressDescription: () => () => {},
@@ -2469,7 +2482,7 @@ test('Xbox settings disconnect: Steam, Epic, PlayStation and Nintendo links reta
 
 test('Xbox: a matching account sync posts only the completed import without a connection preflight', async () => {
     const f = contentFixture();
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.deepEqual(f.events.map(event => typeof event === 'object' ? event.url : event), [
         'FETCH_XBOX_ACCOUNT', 'FETCH_XBOX_COLLECTION_PAGE', 'FETCH_XBOX_COLLECTION_PAGE',
         'https://gg.deals/extensionImport/xboxCollection/'
@@ -2481,7 +2494,7 @@ test('Xbox: a matching account sync posts only the completed import without a co
 
 test('Xbox: a page without linked-account metadata confirms and connects a usable account before fetching', async () => {
     const f = contentFixture();
-    await f.run('', '', '/connect');
+    await f.run('', '/connect');
     assert.deepEqual(f.events.slice(0, 4), ['FETCH_XBOX_ACCOUNT', 'consent', {
         url: 'https://gg.deals/connect', payload: { version: 'test', accountId, username: 'Player' }
     }, 'FETCH_XBOX_COLLECTION_PAGE']);
@@ -2494,7 +2507,7 @@ test('Xbox: a link removed during pagination uses shared consent and retries the
     const background = backgroundFixture({ state: tokenState() });
     const f = contentFixture({ importError: Object.assign(new Error(`Invalid accountId: ${accountId}.`), { serverCode: 2 }),
         runtime: message => background.send(message) });
-    await f.run('Player', accountId, '/connect');
+    await f.run(accountId, '/connect');
     assert.deepEqual(f.events.map(event => typeof event === 'object' ? event.url : event), [
         'FETCH_XBOX_ACCOUNT', 'FETCH_XBOX_COLLECTION_PAGE', 'https://gg.deals/extensionImport/xboxCollection/',
         'consent', 'https://gg.deals/connect', 'https://gg.deals/extensionImport/xboxCollection/'
@@ -2512,7 +2525,7 @@ test('Xbox: declining shared recovery after pagination preserves the grant and s
     const f = contentFixture({ consent: false,
         importError: Object.assign(new Error(`Invalid accountId: ${accountId}.`), { serverCode: 2 }),
         runtime: message => background.send(message) });
-    await assert.rejects(f.run('Player', accountId, '/connect'), { message: 'Sync canceled: account not confirmed' });
+    await assert.rejects(f.run(accountId, '/connect'), { message: 'Sync canceled: account not confirmed' });
     assert.equal(f.consentPrompts.length, 1);
     assert.equal(f.events.filter(event => typeof event === 'object').length, 1);
     assert.equal(f.events.at(-1), 'consent');
@@ -2524,7 +2537,7 @@ test('Xbox: declining shared recovery after pagination preserves the grant and s
 test('Xbox: a failed shared reconnect stops without retrying or fetching another snapshot', async () => {
     const f = contentFixture({ connectError: 'HTTP 503',
         importError: Object.assign(new Error(`Invalid accountId: ${accountId}.`), { serverCode: 2 }) });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /HTTP 503/);
+    await assert.rejects(f.run(accountId, '/connect'), /HTTP 503/);
     assert.equal(f.consentPrompts.length, 1);
     assert.deepEqual(f.events.filter(event => typeof event === 'object').map(event => event.url), [
         'https://gg.deals/extensionImport/xboxCollection/', 'https://gg.deals/connect'
@@ -2538,7 +2551,7 @@ test('Xbox: a failed shared reconnect stops without retrying or fetching another
 test('Xbox: a repeated account mismatch stops after one shared reconnect and one import retry', async () => {
     const importError = Object.assign(new Error(`Invalid accountId: ${accountId}.`), { serverCode: 2 });
     const f = contentFixture({ importError, repeatImportError: true });
-    await assert.rejects(f.run('Player', accountId, '/connect'), error => error === importError);
+    await assert.rejects(f.run(accountId, '/connect'), error => error === importError);
     const posts = f.events.filter(event => typeof event === 'object');
     assert.equal(posts.length, 3);
     assert.deepEqual(posts[0].payload, posts[2].payload);
@@ -2551,7 +2564,7 @@ for (const serverCode of [1, 3, 4, 5, '5', 999]) {
     test(`Xbox: an import error with code ${JSON.stringify(serverCode)} preserves the original error without token resets or sign-in`, async () => {
         const importError = Object.assign(new Error('Import failed'), { serverCode });
         const f = contentFixture({ importError });
-        await assert.rejects(f.run('Player', accountId, '/connect'), error => error === importError);
+        await assert.rejects(f.run(accountId, '/connect'), error => error === importError);
         assert.equal(f.events.filter(event => typeof event === 'object').length, 1);
         assert.equal(f.consentPrompts.length, 0);
         assert.equal(f.prompts.length, 0);
@@ -2562,7 +2575,7 @@ for (const serverCode of [1, 3, 4, 5, '5', 999]) {
 
 test('Xbox: a cross-origin import URL is rejected before accessing credentials or sending server requests', async () => {
     const f = contentFixture({ importUrl: 'https://other.example/import' });
-    await assert.rejects(f.run('Player', accountId, '/connect'), /Xbox URL must belong to GG.deals/);
+    await assert.rejects(f.run(accountId, '/connect'), /Xbox URL must belong to GG.deals/);
     assert.deepEqual(f.events, []);
 });
 

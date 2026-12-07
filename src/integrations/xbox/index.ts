@@ -17,7 +17,7 @@ import {
     markSourceNewViaPageSyncWidget,
     markSourceQueuedViaPageSyncWidget,
     persistTrimmedAttribute,
-    readTrimmedAttribute,
+    readConfiguredAccountIdFromElement,
     readServerErrorCode,
     resetSourceStateViaPageSyncWidget,
     restoreSyncElementSnapshot,
@@ -156,14 +156,6 @@ async function authorizeAccount(options: SyncOptions): Promise<XboxAccount> {
     }
 }
 
-export function readConfiguredUsernameFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-username');
-}
-
-export function readConfiguredAccountIdFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-account-id');
-}
-
 export async function disconnectAccount(keepPendingAuthorization = false): Promise<void> {
     await request({ type: 'DISCONNECT_XBOX', ...(keepPendingAuthorization ? { keepPendingAuthorization: true } : {}) });
 }
@@ -201,7 +193,6 @@ async function postData(url: string, payload: unknown): Promise<void> {
 }
 
 async function acquireAccountSync(
-    configuredUsername: string,
     configuredAccountId: string,
     connectUrl: string | null,
     options: SyncOptions
@@ -213,7 +204,6 @@ async function acquireAccountSync(
         serviceName: 'Xbox',
         account,
         accountLabel: accountLabel(account),
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         connectOnImport: !connectUrl,
@@ -241,8 +231,7 @@ async function acquireAccountSync(
 
 export async function connectAccountByUrl(
     connectUrl: string,
-    configuredUsername: string,
-    configuredAccountId = '',
+    configuredAccountId: string,
     options: SyncOptions = {}
 ): Promise<XboxAccount> {
     checkCanceled(options.signal);
@@ -250,20 +239,19 @@ export async function connectAccountByUrl(
     // An explicit Connect starts a fresh authorization without canceling a
     // sign-in already shared by another tab.
     await disconnectAccount(true);
-    const { account } = await acquireAccountSync(configuredUsername, configuredAccountId, targetUrl, options);
+    const { account } = await acquireAccountSync(configuredAccountId, targetUrl, options);
     return account;
 }
 
 export async function syncCollectionByImportUrl(
     importUrl: string,
-    configuredUsername: string,
+    configuredAccountId: string,
     connectUrl: string | null = null,
-    configuredAccountId = '',
     options: SyncOptions = {}
 ): Promise<XboxAccount> {
     checkCanceled(options.signal);
     const targetUrl = resolveServerUrl(importUrl);
-    const { account, accountSync } = await acquireAccountSync(configuredUsername, configuredAccountId, connectUrl, options);
+    const { account, accountSync } = await acquireAccountSync(configuredAccountId, connectUrl, options);
 
     const pages: { items: XboxItem[] }[] = [];
     const seen = new Set<string>();
@@ -328,8 +316,8 @@ function bindSyncButton(element: Element): void {
         host.classList.add('new');
         try {
             await markSourceNewViaPageSyncWidget(XBOX_SOURCE_ID);
-            const account = await syncCollectionByImportUrl(importUrl, readConfiguredUsernameFromElement(host),
-                host.getAttribute('data-connect-url'), readConfiguredAccountIdFromElement(host), {
+            const account = await syncCollectionByImportUrl(importUrl, readConfiguredAccountIdFromElement(host),
+                host.getAttribute('data-connect-url'), {
                     signal: controller.signal
                 });
             await markSourceQueuedViaPageSyncWidget(XBOX_SOURCE_ID);

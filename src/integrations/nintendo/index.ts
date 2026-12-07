@@ -17,6 +17,7 @@ import {
     markSourceNewViaPageSyncWidget,
     markSourceQueuedViaPageSyncWidget,
     persistTrimmedAttribute,
+    readConfiguredAccountIdFromElement,
     readTrimmedAttribute,
     resetSourceStateViaPageSyncWidget,
     restoreSyncElementSnapshot,
@@ -74,10 +75,6 @@ function isNintendoManualRefreshRequiredError(error: unknown): boolean {
 
 export function readConfiguredUsernameFromElement(element: Element): string {
     return readTrimmedAttribute(element, 'data-username');
-}
-
-export function readConfiguredAccountIdFromElement(element: Element): string {
-    return readTrimmedAttribute(element, 'data-account-id');
 }
 
 function persistAccountOnSyncElements(account: NintendoAccount): void {
@@ -238,7 +235,6 @@ export async function syncCollectionByImportUrl(
         serviceName: 'Nintendo',
         account,
         accountLabel: formatNintendoAccountLabel(account),
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         postData: postImportDataWithFallback
@@ -248,17 +244,12 @@ export async function syncCollectionByImportUrl(
 
     const collectionData = await fetchCollectionData();
     const accountId = typeof collectionData.accountId === 'string' ? collectionData.accountId.trim() : '';
-    const collectionUsername = typeof collectionData.username === 'string' ? collectionData.username.trim() : '';
     if (!accountId) {
         throw new Error('Nintendo collection account ID is missing in response');
     }
     if (accountId !== account.accountId) {
         throw new Error('Nintendo account changed during collection sync');
     }
-    if (collectionUsername && account.username && collectionUsername !== account.username) {
-        throw new Error('Nintendo username changed during collection sync');
-    }
-
     const games = Array.isArray(collectionData.items) ? collectionData.items : [];
     if (games.length === 0) {
         throw new Error('Nintendo collection is empty');
@@ -291,7 +282,6 @@ export async function syncWishlistByImportUrl(
         serviceName: 'Nintendo',
         account,
         accountLabel: formatNintendoAccountLabel(account),
-        configuredUsername,
         configuredAccountId,
         connectUrl,
         postData: postImportDataWithFallback
@@ -301,14 +291,12 @@ export async function syncWishlistByImportUrl(
 
     const wishlistData = await fetchWishlistData();
     const accountId = typeof wishlistData.accountId === 'string' ? wishlistData.accountId.trim() : '';
-    const username = typeof wishlistData.username === 'string' ? wishlistData.username.trim() : '';
 
-    if (accountId && accountId !== account.accountId) {
-        throw new Error('Nintendo account changed during wishlist sync');
+    if (!accountId) {
+        throw new Error('Nintendo wishlist account ID is missing in response');
     }
-
-    if (username && username !== account.username) {
-        throw new Error('Nintendo username changed during wishlist sync');
+    if (accountId !== account.accountId) {
+        throw new Error('Nintendo account changed during wishlist sync');
     }
 
     // Nintendo wishlist items are full GraphQL item objects fetched by the background handler

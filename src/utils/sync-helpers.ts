@@ -51,6 +51,10 @@ export function readTrimmedAttribute(element: Element, attributeName: string): s
   return typeof value === 'string' ? value.trim() : '';
 }
 
+export function readConfiguredAccountIdFromElement(element: Element): string {
+  return readTrimmedAttribute(element, 'data-account-id');
+}
+
 export function persistTrimmedAttribute(element: Element, attributeName: string, value: string): void {
   const normalizedValue = value.trim();
   if (normalizedValue) {
