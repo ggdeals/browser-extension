@@ -1,3 +1,4 @@
+import { completedImport } from '../../utils/sync-completeness';
 import { createAccountSync } from '../../utils/sync-account';
 import {
     EXTENSION_VERSION,
@@ -30,7 +31,6 @@ import {
     unmarkAsNewViaPageSyncWidget,
     unlockElementSyncClick,
     showErrorToast,
-    showWarningToast,
     type RuntimeMessageResponse
 } from '../../utils/sync-helpers';
 
@@ -56,49 +56,6 @@ type SyncTarget = 'collection' | 'wishlist';
 const MESSAGE_TIMEOUT_MS = 20000;
 // Includes store session refresh and a bounded wait for the wishlist page to authenticate.
 const WISHLIST_MESSAGE_TIMEOUT_MS = 45000;
-
-function isEpicCollectionOrWishlistEmpty(data: unknown): boolean {
-    if (Array.isArray(data)) {
-        return data.length === 0;
-    }
-
-    if (!data || typeof data !== 'object') {
-        return false;
-    }
-
-    const payload = data as Record<string, unknown>;
-    const listCandidate = payload.elements ?? payload.records ?? payload.items ?? payload.games;
-    if (Array.isArray(listCandidate)) {
-        return listCandidate.length === 0;
-    }
-
-    return Object.keys(payload).length === 0;
-}
-
-function isEpicEmptyDataError(error: unknown): boolean {
-    const errorMessage = toErrorMessage(error);
-    return errorMessage.includes('Epic collection is empty')
-        || errorMessage.includes('Epic wishlist is empty');
-}
-
-function sanitizeEpicPayloadData(epicData: unknown): unknown {
-    if (!epicData || typeof epicData !== 'object' || Array.isArray(epicData)) {
-        return epicData;
-    }
-
-    const dataObject = epicData as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(dataObject, 'elements')) {
-        return epicData;
-    }
-
-    const keys = Object.keys(dataObject);
-    if (keys.length === 1) {
-        return dataObject.elements;
-    }
-
-    const { elements: _removedElements, ...withoutElements } = dataObject;
-    return withoutElements;
-}
 
 export function readConfiguredUsernameFromElement(element: Element): string {
     return readTrimmedAttribute(element, 'data-username');
@@ -207,7 +164,7 @@ async function fetchLibraryData(
     accessToken: string,
     accountId: string,
     syncTarget: SyncTarget
-): Promise<unknown> {
+) {
     const isWishlist = syncTarget === 'wishlist';
     const response = await sendRuntimeMessage<RuntimeMessageResponse>({
         type: 'FETCH_EPIC_LIBRARY_ITEMS',
@@ -220,15 +177,9 @@ async function fetchLibraryData(
         throw new Error(response?.error ?? 'Unknown error while fetching Epic library items');
     }
 
-    const epicData = response.data;
-    console.log('[gg.deals-extension] Epic library items:', epicData);
-    const libraryData = sanitizeEpicPayloadData(epicData);
-
-    if (isEpicCollectionOrWishlistEmpty(libraryData)) {
-        throw new Error(isWishlist ? 'Epic wishlist is empty' : 'Epic collection is empty');
-    }
-
-    return libraryData;
+    const data = isWishlist ? (response.data as { elements?: unknown } | null)?.elements : response.data;
+    if (!Array.isArray(data)) throw new Error('Invalid Epic library data');
+    return { data, ...completedImport(response.pagesCount, data.length) };
 }
 
 async function syncLibraryByImportUrl(
@@ -255,7 +206,7 @@ async function syncLibraryByImportUrl(
         version: EXTENSION_VERSION,
         accountId,
         username,
-        data: libraryData
+        ...libraryData
     });
     console.log('[gg.deals-extension] Epic library items sent to server successfully');
 
@@ -375,14 +326,6 @@ function bindSyncButton(element: Element): void {
             stopSyncProgress();
             restoreSyncElementSnapshot(element, initialState);
             unlockElementSyncClick(element);
-            if (isEpicEmptyDataError(error)) {
-                const emptyDataMessage = syncTarget === 'wishlist'
-                    ? EPIC_SYNC_ERROR_MESSAGES.emptyWishlist
-                    : EPIC_SYNC_ERROR_MESSAGES.emptyCollection;
-                await showWarningToast(emptyDataMessage);
-                return;
-            }
-
             console.error('[gg.deals-extension] Epic sync failed:', error);
             await showErrorToast(EPIC_SYNC_ERROR_MESSAGES.generic);
         }

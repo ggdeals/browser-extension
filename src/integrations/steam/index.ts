@@ -1,3 +1,4 @@
+import { completedImport } from '../../utils/sync-completeness';
 import { createAccountSync } from '../../utils/sync-account';
 import {
     EXTENSION_VERSION,
@@ -44,10 +45,6 @@ type SteamAccountInfo = {
     accountId: string;
 };
 
-type SteamLibraryPayload = {
-    rgOwnedApps?: unknown[];
-};
-
 type SyncTarget = 'collection' | 'ignorelist' | 'wishlist';
 
 const EMPTY_IGNORE_LIST_SERVER_ERROR_CODE = 3;
@@ -60,21 +57,13 @@ export const STEAM_WISHLIST_FALLBACK_BUTTON_IDS: string[] = [
     STEAM_WISHLIST_BUTTON_ID
 ];
 
-function isSteamEmptyDataError(error: unknown): boolean {
-    return toErrorMessage(error).includes('Steam returned an empty library');
-}
-
-function getOwnedAppsCount(steamData: unknown): number {
-    if (!steamData || typeof steamData !== 'object') {
-        return -1;
+function countSteamIds(value: unknown, keyed = false): number {
+    if (Array.isArray(value) && value.every(id => Number.isSafeInteger(id) && id > 0)) return value.length;
+    if (keyed && value && typeof value === 'object' && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (keys.every(key => /^[1-9]\d*$/.test(key))) return keys.length;
     }
-
-    const payload = steamData as SteamLibraryPayload;
-    if (!Array.isArray(payload.rgOwnedApps)) {
-        return -1;
-    }
-
-    return payload.rgOwnedApps.length;
+    throw new Error('Invalid Steam list data');
 }
 
 async function fetchAccountInfo(): Promise<SteamAccountInfo> {
@@ -165,27 +154,35 @@ async function acquireAccountInfo(): Promise<SteamAccountInfo> {
     }
 }
 
-async function fetchLibraryData(): Promise<unknown> {
+async function fetchLibraryData(target: SyncTarget, accountId: string) {
     const response = await browser.runtime.sendMessage({ type: 'FETCH_STEAM_USERDATA' }) as RuntimeMessageResponse;
     if (!response?.ok) {
         throw new Error(response?.error ?? 'Unknown error while fetching Steam JSON');
     }
 
-    const libraryData = response.data;
-    console.log('[gg.deals-extension] Steam JSON:', libraryData);
-
-    const ownedAppsCount = getOwnedAppsCount(libraryData);
-    console.log('[gg.deals-extension] Steam owned apps count:', ownedAppsCount);
-    if (ownedAppsCount === 0) {
-        throw new Error('Steam returned an empty library. Check Steam session/cookies and try again.');
+    const data = response.data as Record<string, unknown> | null;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || 'error' in data || data.success === false) {
+        throw new Error('Invalid Steam userdata');
     }
-
-    return libraryData;
+    const counts = {
+        collection: countSteamIds(data.rgOwnedApps) + countSteamIds(data.rgOwnedPackages),
+        wishlist: countSteamIds(data.rgWishlist),
+        ignorelist: countSteamIds(data.rgIgnoredApps, true) + countSteamIds(data.rgIgnoredPackages, true)
+    };
+    if (counts[target] === 0) {
+        // Anonymous userdata has the same five empty lists. Require personal data in
+        // this response and verify the SteamID again after the cookie-based request.
+        if (!Object.values(counts).some(count => count > 0)) throw new Error('Steam session could not be verified');
+        const account = await fetchAccountInfo();
+        if (account.accountId !== accountId) throw new Error('Steam account changed during sync');
+    }
+    return { data, ...completedImport(1, counts[target]) };
 }
 
 async function syncLibraryByImportUrl(
     importUrl: string,
     configuredAccountId: string,
+    target: SyncTarget,
     connectUrl: string | null = null
 ): Promise<SteamAccountInfo> {
     const account = await acquireAccountInfo();
@@ -199,13 +196,13 @@ async function syncLibraryByImportUrl(
     });
     await accountSync.confirmAccountBeforeLibraryFetch();
 
-    const libraryData = await fetchLibraryData();
+    const libraryData = await fetchLibraryData(target, account.accountId);
     // Steam's connect endpoint also receives library data, so connect after fetching,
     // but always confirm the account before fetching, just like the other providers.
-    await accountSync.connectAccount(libraryData);
+    await accountSync.connectAccount(libraryData.data);
     await accountSync.postImportWithAccountMismatchRecovery(importUrl, {
         version: EXTENSION_VERSION,
-        data: libraryData,
+        ...libraryData,
         ...account
     });
 
@@ -217,7 +214,7 @@ export async function syncCollectionByImportUrl(
     configuredAccountId: string,
     connectUrl: string | null = null
 ): Promise<SteamAccountInfo> {
-    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, 'collection', connectUrl);
 }
 
 export async function syncIgnorelistByImportUrl(
@@ -226,7 +223,7 @@ export async function syncIgnorelistByImportUrl(
     connectUrl: string | null = null
 ): Promise<SteamAccountInfo> {
     // Ignorelist expects the same payload as Steam collection sync.
-    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, 'ignorelist', connectUrl);
 }
 
 export async function syncWishlistByImportUrl(
@@ -235,7 +232,7 @@ export async function syncWishlistByImportUrl(
     connectUrl: string | null = null
 ): Promise<SteamAccountInfo> {
     // Wishlist expects the same payload as Steam collection sync.
-    return syncLibraryByImportUrl(importUrl, configuredAccountId, connectUrl);
+    return syncLibraryByImportUrl(importUrl, configuredAccountId, 'wishlist', connectUrl);
 }
 
 function bindSyncButton(element: Element, syncTarget: SyncTarget): void {
@@ -314,20 +311,9 @@ function bindSyncButton(element: Element, syncTarget: SyncTarget): void {
 
             if (
                 syncTarget === 'ignorelist'
-                && (
-                    isSteamEmptyDataError(error)
-                    || String(readServerErrorCode(error)) === String(EMPTY_IGNORE_LIST_SERVER_ERROR_CODE)
-                )
+                && String(readServerErrorCode(error)) === String(EMPTY_IGNORE_LIST_SERVER_ERROR_CODE)
             ) {
                 await showWarningToast(STEAM_SYNC_ERROR_MESSAGES.emptyIgnoreList);
-                return;
-            }
-
-            if (isSteamEmptyDataError(error)) {
-                const emptyDataMessage = syncTarget === 'wishlist'
-                    ? STEAM_SYNC_ERROR_MESSAGES.emptyWishlist
-                    : STEAM_SYNC_ERROR_MESSAGES.emptyCollection;
-                await showErrorToast(emptyDataMessage);
                 return;
             }
 

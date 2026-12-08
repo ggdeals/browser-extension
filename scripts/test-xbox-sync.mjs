@@ -1554,6 +1554,12 @@ test('Xbox: more than 1000 pages are collected completely and sent in one POST',
     assert.equal(f.events.filter((event) => event === 'FETCH_XBOX_COLLECTION_PAGE').length, 1001);
 });
 
+test('Xbox: an all-empty continuation chain cannot clear the collection', async () => {
+    const f = contentFixture({ pages: [[], []] });
+    await assert.rejects(f.run(), /Unconfirmed empty/);
+    assert.equal(f.events.some(event => typeof event === 'object' && event.payload?.complete), false);
+});
+
 test('Xbox: an empty intermediate page counts as a page and does not end pagination', async () => {
     const f = contentFixture({ pages: [[item], [], [{ ...item, skuId: '0001' }]] });
     await f.run();

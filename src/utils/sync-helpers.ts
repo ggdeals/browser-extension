@@ -29,6 +29,7 @@ export function lookForElement(selector: string, timeout = 10000): Promise<Eleme
 }
 
 export type RuntimeMessageResponse = {
+  pagesCount?: number;
   ok: boolean;
   data?: unknown;
   error?: string;

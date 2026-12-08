@@ -1,3 +1,4 @@
+import { completedImport } from '../../utils/sync-completeness';
 import { createAccountSync } from '../../utils/sync-account';
 import {
     EXTENSION_VERSION,
@@ -30,7 +31,6 @@ import {
     unmarkAsNewViaPageSyncWidget,
     unlockElementSyncClick,
     showErrorToast,
-    showWarningToast,
     type RuntimeMessageResponse
 } from '../../utils/sync-helpers';
 
@@ -54,6 +54,7 @@ type PlayStationCollectionPayload = {
     accountId?: string | null;
     onlineId?: string | null;
     games?: unknown[];
+    pagesCount?: number;
     pageInfo?: {
         isLast?: boolean;
         size?: number;
@@ -66,45 +67,57 @@ type SyncTarget = 'collection' | 'wishlist';
 
 const MESSAGE_TIMEOUT_MS = 180000;
 
-function isPlayStationEmptyDataError(error: unknown): boolean {
-    const errorMessage = toErrorMessage(error);
-    return errorMessage.includes('PlayStation wishlist data payload is missing in response')
-        || errorMessage.includes('PlayStation wishlist is empty')
-        || errorMessage.includes('PlayStation collection is empty');
+function isWishlistEntity(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || !('__typename' in value)) return false;
+    if (value.__typename !== 'Product' && value.__typename !== 'Concept') return false;
+    if (!('id' in value) || !value.id) throw new Error('Missing PlayStation wishlist item ID');
+    return true;
 }
 
-function isEmptyObject(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return false;
+function wishlistItemCount(state: unknown): number {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Invalid PlayStation wishlist cache');
+    const root = (state as { ROOT_QUERY?: unknown }).ROOT_QUERY;
+    if (!root || typeof root !== 'object' || !('__typename' in root) || root.__typename !== 'Query') {
+        throw new Error('Missing PlayStation wishlist query');
     }
-
-    return Object.keys(value as Record<string, unknown>).length === 0;
-}
-
-function isPlayStationWishlistEmpty(data: unknown): boolean {
-    if (Array.isArray(data)) {
-        return data.length === 0;
+    const queries = Object.entries(root).filter(([key]) => key === 'storeWishlistSecure' || key.startsWith('storeWishlistSecure('));
+    if (queries.length !== 1 || !Array.isArray(queries[0][1])) throw new Error('Incomplete PlayStation wishlist');
+    const [key, entries] = queries[0];
+    // Without an account-wide query a filtered or paginated cache cannot prove completeness.
+    if (key !== 'storeWishlistSecure' && key !== 'storeWishlistSecure({})') {
+        throw new Error('Unconfirmed PlayStation wishlist scope');
     }
-
-    if (isEmptyObject(data)) {
-        return true;
+    const cache = state as Record<string, unknown>;
+    const entities = Object.entries(cache).filter(([, value]) => isWishlistEntity(value));
+    const referenced = new Set<string>();
+    for (const entry of entries) {
+        const pending: unknown[] = [entry];
+        const visited = new Set<string>();
+        let found = false;
+        while (pending.length) {
+            const node = pending.pop();
+            if (!node || typeof node !== 'object') continue;
+            if ('__ref' in node) {
+                const ref = node.__ref;
+                if (typeof ref !== 'string' || !Object.hasOwn(cache, ref)) throw new Error('Incomplete PlayStation wishlist cache');
+                if (visited.has(ref)) continue;
+                visited.add(ref);
+                if (isWishlistEntity(cache[ref])) {
+                    referenced.add(ref);
+                    found = true;
+                } else {
+                    pending.push(cache[ref]);
+                }
+            } else {
+                pending.push(...Object.values(node));
+            }
+        }
+        if (!found) throw new Error('Unresolved PlayStation wishlist item');
     }
-
-    if (!data || typeof data !== 'object') {
-        return false;
-    }
-
-    const rootQuery = (data as { ROOT_QUERY?: unknown }).ROOT_QUERY;
-    if (!rootQuery || typeof rootQuery !== 'object' || Array.isArray(rootQuery)) {
-        return false;
-    }
-
-    const wishlistEntries = Object.entries(rootQuery as Record<string, unknown>)
-        .filter(([key]) => key === 'storeWishlistSecure' || key.startsWith('storeWishlistSecure('))
-        .map(([, value]) => value);
-
-    return wishlistEntries.length > 0
-        && wishlistEntries.every((entry) => Array.isArray(entry) && entry.length === 0);
+    // The importer reads every Product/Concept in the cache. Unrelated or missing
+    // entities would make its effective list differ from the actual wishlist.
+    if (referenced.size !== entities.length) throw new Error('Inconsistent PlayStation wishlist cache');
+    return entities.length;
 }
 
 export function readConfiguredUsernameFromElement(element: Element): string {
@@ -284,7 +297,7 @@ export async function syncCollectionByImportUrl(
     const accountId = typeof collectionData.accountId === 'string' ? collectionData.accountId.trim() : '';
     const onlineId = typeof collectionData.onlineId === 'string' ? collectionData.onlineId.trim() : '';
 
-    if (accountId && accountId !== account.accountId) {
+    if (accountId !== account.accountId) {
         throw new Error('PlayStation account changed during collection sync');
     }
 
@@ -292,16 +305,15 @@ export async function syncCollectionByImportUrl(
         throw new Error('PlayStation username changed during collection sync');
     }
 
-    const games = Array.isArray(collectionData.games) ? collectionData.games : [];
-    if (games.length === 0) {
-        throw new Error('PlayStation collection is empty');
-    }
+    const games = collectionData.games;
+    if (!Array.isArray(games)) throw new Error('Invalid PlayStation collection');
 
     const targetUrl = new URL(importUrl, window.location.origin).toString();
     const importPayload = {
         version: EXTENSION_VERSION,
         accountId: account.accountId,
         username: account.username,
+        ...completedImport(collectionData.pagesCount, games.length),
         data: [
             {
                 games
@@ -336,7 +348,7 @@ export async function syncWishlistByImportUrl(
     const accountId = typeof wishlistData.accountId === 'string' ? wishlistData.accountId.trim() : '';
     const onlineId = typeof wishlistData.onlineId === 'string' ? wishlistData.onlineId.trim() : '';
 
-    if (accountId && accountId !== account.accountId) {
+    if (accountId !== account.accountId) {
         throw new Error('PlayStation account changed during wishlist sync');
     }
 
@@ -345,18 +357,12 @@ export async function syncWishlistByImportUrl(
     }
 
     const data = wishlistData.apolloState;
-    if (typeof data === 'undefined' || data === null) {
-        throw new Error('PlayStation wishlist data payload is missing in response');
-    }
-    if (isPlayStationWishlistEmpty(data)) {
-        throw new Error('PlayStation wishlist is empty');
-    }
-
     const targetUrl = new URL(importUrl, window.location.origin).toString();
     const importPayload = {
         version: EXTENSION_VERSION,
         accountId: account.accountId,
         username: account.username,
+        ...completedImport(1, wishlistItemCount(data)),
         data
     };
     await accountSync.postImportWithAccountMismatchRecovery(targetUrl, importPayload);
@@ -477,13 +483,6 @@ function bindSyncButton(element: Element): void {
                 return;
             }
 
-            if (isPlayStationEmptyDataError(error)) {
-                const emptyDataMessage = syncTarget === 'collection'
-                    ? PLAYSTATION_SYNC_ERROR_MESSAGES.emptyCollection
-                    : PLAYSTATION_SYNC_ERROR_MESSAGES.emptyWishlist;
-                await showWarningToast(emptyDataMessage);
-                return;
-            }
 
             console.error('[gg.deals-extension] PlayStation connecting failed:', error);
             await showErrorToast(PLAYSTATION_SYNC_ERROR_MESSAGES.generic);

@@ -30,6 +30,7 @@ async function fetchWishlist(accessToken: string, accountId: string, timeoutMs =
     const response = await fetch(url.toString(), {
         credentials: 'include',
         cache: 'no-store',
+        redirect: 'error',
         headers: { Accept: 'application/json', Authorization: `bearer ${accessToken}` },
         signal: AbortSignal.timeout(timeoutMs)
     });
@@ -37,17 +38,24 @@ async function fetchWishlist(accessToken: string, accountId: string, timeoutMs =
         throw new EpicWishlistNotLoggedInError();
     }
     const payload = await response.json() as EpicWishlistResponse;
-    const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+    if (payload?.errors !== undefined && !Array.isArray(payload.errors)) throw new Error('Invalid Epic wishlist errors');
+    const errors = payload?.errors ?? [];
     // Epic also returns this authentication error inside HTTP 200/500 GraphQL responses.
     if (errors.some(error => typeof error?.message === 'string' && error.message.includes('com.epicgames.wishlist.notLoggedIn'))) {
         throw new EpicWishlistNotLoggedInError();
     }
-    if (!response.ok || errors.length > 0) {
+    if (response.status !== 200 || errors.length > 0) {
         throw new Error(errors[0]?.message || `Epic wishlist request failed (HTTP ${response.status})`);
     }
     const items = payload?.data?.Wishlist?.wishlistItems;
     if (!items || !Array.isArray(items.elements)) {
         throw new Error('Epic wishlist response is missing wishlistItems.elements');
+    }
+    if (Object.keys(items).some(key => key !== 'elements' && key !== '__typename')) {
+        throw new Error('Unrecognized Epic wishlist pagination');
+    }
+    if (items.elements.some(item => !item || typeof item !== 'object' || !('offerId' in item) || !item.offerId)) {
+        throw new Error('Invalid Epic wishlist offer');
     }
     return items;
 }

@@ -110,16 +110,17 @@ function loadSync(provider, target, options = {}) {
             assert.equal(message.accountId, accountId);
         }
         if (options.libraryError) return { ok: false, error: options.libraryError };
+        if (options.libraryResponse) return options.libraryResponse;
         const libraries = {
-            nintendo: { accountId: libraryAccountId, username: libraryUsername, items: ['game'] },
+            nintendo: { accountId: libraryAccountId, username: libraryUsername, items: ['game'], pagesCount: target === 'collection' ? 2 : 1 },
             playstation: {
                 accountId: libraryAccountId, onlineId: libraryUsername,
-                ...(target === 'collection' ? { games: psGames } : { apolloState: psWishlist })
+                ...(target === 'collection' ? { games: psGames, pagesCount: 1 } : { apolloState: psWishlist })
             },
-            epic: { items: ['game'] },
+            epic: target === 'wishlist' ? { elements: ['game'] } : ['game'],
             steam: steamData
         };
-        return { ok: true, data: libraryData ?? libraries[provider] };
+        return { ok: true, pagesCount: 1, data: libraryData ?? libraries[provider] };
     };
     const modules = new Map();
     const { readConfiguredAccountIdFromElement, readTrimmedAttribute } = load('../src/utils/sync-helpers.ts');
@@ -161,6 +162,7 @@ function loadSync(provider, target, options = {}) {
             if (name.endsWith('sync-constants')) return load('../src/utils/sync-constants.ts');
             if (name.endsWith('sync-error-messages')) return load('../src/utils/sync-error-messages.ts');
             if (name.endsWith('sync-helpers')) return helpers;
+            if (name.endsWith('sync-completeness')) return load('../src/utils/sync-completeness.ts');
             if (name.endsWith('sync-account')) return load('../src/utils/sync-account.ts');
             if (name === 'webextension-polyfill') return { default: { runtime: { sendMessage: sendRuntimeMessage } } };
             if (name === './extension-settings') return {};
@@ -427,7 +429,7 @@ for (const target of ['collection', 'wishlist']) {
                 return psPage(psAccountId, 'CurrentOnlineID', {
                     ROOT_QUERY: {
                         'purchasedTitlesRetrieve({})': {
-                            games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, totalCount: 2, isLast: last }
+                            games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, offset: last ? 1 : 0, totalCount: 2, isLast: last }
                         }
                     }
                 });
@@ -447,6 +449,8 @@ for (const target of ['collection', 'wishlist']) {
                 : 'https://gg.deals/extensionImport/psWishlist/',
             payload: {
                 version: 'test', username: 'CurrentOnlineID', accountId: psAccountId,
+                complete: true, pagesCount: target === 'collection' ? 2 : 1,
+                totalItems: target === 'collection' ? psGames.length : 1,
                 data: target === 'collection' ? [{ games: psGames }] : psWishlist
             }
         }]);
@@ -463,7 +467,7 @@ test('PlayStation collection: a later background page for a different account pr
             return psPage(last ? '9007199254740993124' : psAccountId, 'CurrentOnlineID', {
                 ROOT_QUERY: {
                     'purchasedTitlesRetrieve({})': {
-                        games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, totalCount: 2, isLast: last }
+                        games: [psGames[last ? 1 : 0]], pageInfo: { size: 1, offset: last ? 1 : 0, totalCount: 2, isLast: last }
                     }
                 }
             });
@@ -519,4 +523,31 @@ test('Epic: importer authentication errors retain the generic error flow', async
     assert.deepEqual(events.slice(-3), [
         ['import'], ['reset'], ['error-toast', 'We encountered problems during Epic sync. Please try again later.']
     ]);
+});
+
+test('only explicit empty lists produce complete imports', async () => {
+    const steamData = { rgOwnedApps: [], rgOwnedPackages: [], rgWishlist: [], rgIgnoredApps: [], rgIgnoredPackages: [] };
+    const accountId = 'account-1';
+    const cases = [
+        ['steam', 'wishlist', { ...steamData, rgOwnedApps: [42] }, steamData],
+        ['steam', 'collection', { ...steamData, rgWishlist: [42] }, steamData],
+        ['steam', 'ignorelist', { ...steamData, rgWishlist: [42] }, steamData],
+        ['epic', 'collection', [], {}], ['epic', 'wishlist', { elements: [] }, {}],
+        ['playstation', 'wishlist', { accountId, apolloState: { ROOT_QUERY: { __typename: 'Query', storeWishlistSecure: [] } } },
+            { accountId, apolloState: { ROOT_QUERY: { __typename: 'Query' } } }],
+        ['playstation', 'collection', { accountId, games: [], pagesCount: 1 }, { accountId, games: [] }],
+        ['nintendo', 'wishlist', { accountId, items: [], pagesCount: 1 }, { items: [], pagesCount: 1 }],
+        ['nintendo', 'collection', { accountId, items: [], pagesCount: 2 }, { accountId, items: [], pagesCount: 1 }]
+    ];
+    for (const [provider, target, valid, ambiguous] of cases) {
+        const setup = data => loadSync(provider, target, { libraryResponse: { ok: true, pagesCount: 1, data } });
+        const good = setup(valid);
+        await good.run('player', accountId);
+        assert.equal(good.posts.length, 1);
+        const { complete, totalItems, pagesCount } = good.posts[0].payload;
+        assert.deepEqual([complete, totalItems, pagesCount], [true, 0, valid.pagesCount ?? 1]);
+        const bad = setup(ambiguous);
+        await assert.rejects(bad.run('player', accountId));
+        assert.equal(bad.posts.length, 0);
+    }
 });

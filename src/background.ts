@@ -181,6 +181,7 @@ type SyncGGUserSettingsMessage = {
 type BackgroundMessage = FetchSteamMessage | FetchSteamAccountNameMessage | PostImportDataMessage | FetchEpicTokenMessage | RefreshEpicTokenMessage | FetchEpicLibraryItemsMessage | FetchPlaystationWishlistMessage | FetchPlaystationAccountMessage | FetchPlaystationCollectionMessage | FetchNintendoAccountMessage | FetchNintendoWishlistMessage | FetchNintendoCollectionMessage | NintendoAccountNicknameReadyMessage | NintendoWishlistQueryHashDiscoveredMessage | NintendoSavannaClientIdDiscoveredMessage | NintendoCollectionBootstrapReadyMessage | OpenUrlInNewTabMessage | FetchTestGameDataMessage | OpenPopupMessage | UpdateBadgeMessage | SyncGGUserSettingsMessage;
 
 type RuntimeMessageResponse = {
+  pagesCount?: number;
   ok: boolean;
   data?: unknown;
   error?: string;
@@ -678,13 +679,19 @@ async function fetchEpicWishlistWithRetry(accessToken: string, requestedAccountI
 async function fetchEpicLibraryItemsWithPagination(
   accessToken: string,
   reportProgress?: PaginationProgressReporter
-): Promise<unknown[]> {
+): Promise<{ records: unknown[]; pagesCount: number }> {
+  const seenCursors = new Set<string>();
+  const seenPages = new Set<string>();
+  let expectedTotal: number | undefined;
   const records: unknown[] = [];
   let cursor: string | null = null;
   let page = 1;
   let expectedPages: number | null = null;
 
+  const deadline = Date.now() + 20000;
   while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('Epic collection pagination timed out');
     const requestUrl = new URL(EPIC_LIBRARY_ITEMS_URL);
     requestUrl.searchParams.set('includeMetadata', 'true');
     if (cursor) {
@@ -696,6 +703,8 @@ async function fetchEpicLibraryItemsWithPagination(
     const libraryResponse = await fetch(requestUrl.toString(), {
       method: 'GET',
       credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(remaining),
       headers: {
         'Authorization': `bearer ${accessToken}`
       }
@@ -707,15 +716,53 @@ async function fetchEpicLibraryItemsWithPagination(
       throw new Error(EPIC_AUTH_REQUIRED);
     }
     const libraryData = await libraryResponse.json() as EpicLibraryResponse;
-    if (!libraryResponse.ok) {
+    if (libraryResponse.status !== 200) {
       throw new Error(libraryData?.errorMessage ?? `HTTP ${libraryResponse.status}`);
     }
 
-    const pageRecords = Array.isArray(libraryData.records) ? libraryData.records : [];
+    if (!libraryData || !Array.isArray(libraryData.records) || libraryData.errorMessage
+      || 'errorCode' in libraryData || 'error' in libraryData || 'errors' in libraryData
+      || !libraryData.responseMetadata || typeof libraryData.responseMetadata !== 'object'
+      || Array.isArray(libraryData.responseMetadata)) {
+      throw new Error('Invalid Epic collection page');
+    }
+    const pageRecords = libraryData.records;
+    const nextCursor = libraryData.responseMetadata.nextCursor;
+    if (pageRecords.some(item => !item || typeof item !== 'object' || !('catalogItemId' in item) || !item.catalogItemId)) {
+      throw new Error('Invalid Epic collection record');
+    }
+    if (nextCursor != null && (typeof nextCursor !== 'string' || !nextCursor.trim() || seenCursors.has(nextCursor))) {
+      throw new Error('Invalid Epic collection cursor');
+    }
+    for (const total of [libraryData.totalCount, libraryData.total]) {
+      if (total === undefined) continue;
+      if (!Number.isSafeInteger(total) || total < 0 || (expectedTotal !== undefined && expectedTotal !== total)) {
+        throw new Error('Inconsistent Epic collection total');
+      }
+      expectedTotal = total;
+    }
+    if (pageRecords.length) {
+      const signature = JSON.stringify(pageRecords.map(record => (record as { catalogItemId: string }).catalogItemId));
+      if (seenPages.has(signature)) throw new Error('Repeated Epic collection page');
+      seenPages.add(signature);
+    }
     records.push(...pageRecords);
-    console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS page records:', pageRecords.length, 'total:', records.length);
-
-    const nextCursor = libraryData?.responseMetadata?.nextCursor;
+    if (!pageRecords.length && (page > 1 || nextCursor || (libraryData.count !== undefined && libraryData.count !== 0))) {
+      throw new Error('Unexpected empty Epic collection page');
+    }
+    if (expectedTotal !== undefined && (nextCursor ? records.length >= expectedTotal : records.length !== expectedTotal)) {
+      throw new Error('Inconsistent Epic collection total');
+    }
+    if (!nextCursor && Object.keys(libraryData.responseMetadata).some(key => /cursor|continuation|hasMore|nextPage/i.test(key) && key !== 'nextCursor')) {
+      throw new Error('Unrecognized Epic collection pagination');
+    }
+    if (!nextCursor && libraryData.count !== undefined
+      && libraryData.count !== pageRecords.length && libraryData.count !== records.length) {
+      throw new Error('Incomplete Epic collection count');
+    }
+    if (!records.length && expectedTotal !== 0 && nextCursor !== null) {
+      throw new Error('Unconfirmed empty Epic collection');
+    }
     expectedPages = resolveEpicTotalPages(libraryData, pageRecords.length) ?? expectedPages;
     reportProgress?.({
       sourceId: EPIC_SOURCE_ID,
@@ -727,11 +774,12 @@ async function fetchEpicLibraryItemsWithPagination(
       break;
     }
 
+    seenCursors.add(nextCursor);
     cursor = nextCursor;
     page += 1;
   }
 
-  return records;
+  return { records, pagesCount: page };
 }
 
 console.log('[gg.deals-extension][background] service worker loaded');
@@ -811,7 +859,7 @@ async function fetchPlaystationWishlistHtml(url: string): Promise<string> {
   }
 
   console.log('[gg.deals-extension][background] FETCH_PLAYSTATION_WISHLIST status:', response.status);
-  if (!response.ok) {
+  if (response.status !== 200) {
     throw new Error(`PlayStation wishlist request failed (HTTP ${response.status})`);
   }
 
@@ -841,7 +889,7 @@ async function fetchPlaystationCollectionHtml(url: string): Promise<string> {
   }
 
   console.log('[gg.deals-extension][background] FETCH_PLAYSTATION_COLLECTION status:', response.status);
-  if (!response.ok) {
+  if (response.status !== 200) {
     throw new Error(`PlayStation collection request failed (HTTP ${response.status})`);
   }
 
@@ -859,11 +907,11 @@ function extractPlaystationNextDataPayload(html: string): unknown {
     throw new Error('PlayStation wishlist: __NEXT_DATA__ is empty');
   }
 
-  try {
-    return JSON.parse(rawPayload) as unknown;
-  } catch {
-    throw new Error('PlayStation wishlist: failed to parse __NEXT_DATA__ JSON');
+  const payload = JSON.parse(rawPayload);
+  if (!payload || payload.isFallback || payload.err || payload.props?.pageProps?.error || payload.props?.pageProps?.statusCode >= 400) {
+    throw new Error('Incomplete PlayStation page');
   }
+  return payload;
 }
 
 function extractPlaystationApolloState(nextDataPayload: unknown): unknown {
@@ -956,7 +1004,7 @@ type PlaystationCollectionPageInfo = {
 type PlaystationCollectionPageData = {
   games: unknown[];
   pageInfo: PlaystationCollectionPageInfo | null;
-  page: number;
+  page?: number;
 };
 
 type NintendoSessionLocaleInfo = {
@@ -976,7 +1024,7 @@ type NintendoSessionResponse = {
   isIdTokenExpired?: boolean;
 };
 
-type NintendoWishlistOffsetInfo = {
+type NintendoOffsetInfo = {
   offset: number;
   total: number;
 };
@@ -1009,16 +1057,11 @@ type NintendoWishlistGraphQLResponse = {
       wishlist?: {
         wishlistItems?: {
           items: NintendoWishlistItem[];
-          offsetInfo: NintendoWishlistOffsetInfo;
+          offsetInfo: NintendoOffsetInfo;
         };
       };
     };
   };
-};
-
-type NintendoCollectionOffsetInfo = {
-  offset: number;
-  total: number;
 };
 
 type NintendoCollectionView = Record<string, unknown> & {
@@ -1032,7 +1075,7 @@ type NintendoCollectionGraphQLResponse = {
       vgc?: {
         vgcViews?: {
           views: NintendoCollectionView[];
-          offsetInfo: NintendoCollectionOffsetInfo;
+          offsetInfo: NintendoOffsetInfo;
         };
       };
     };
@@ -1121,13 +1164,10 @@ function extractPlaystationCollectionPageData(nextDataPayload: unknown): Playsta
     throw new Error('PlayStation collection: props field is missing');
   }
 
-  const pageProps = (props as { pageProps?: unknown }).pageProps;
-  const pageValue = pageProps && typeof pageProps === 'object'
-    ? (pageProps as { page?: unknown }).page
-    : undefined;
-  const page = typeof pageValue === 'number' && Number.isFinite(pageValue) && pageValue > 0
-    ? Math.floor(pageValue)
-    : 1;
+  const page = (props as { pageProps?: { page?: unknown } }).pageProps?.page;
+  if (page !== undefined && (typeof page !== 'number' || !Number.isSafeInteger(page) || page <= 0)) {
+    throw new Error('Invalid PlayStation page number');
+  }
 
   const apolloState = (props as { apolloState?: unknown }).apolloState;
   if (!apolloState || typeof apolloState !== 'object') {
@@ -1139,24 +1179,11 @@ function extractPlaystationCollectionPageData(nextDataPayload: unknown): Playsta
     throw new Error('PlayStation collection: apolloState.ROOT_QUERY not found');
   }
 
-  const purchasedEntry = Object.entries(rootQuery).find(([key, value]) => {
-    if (!key.startsWith('purchasedTitlesRetrieve(')) {
-      return false;
-    }
-
-    if (!value || typeof value !== 'object') {
-      return false;
-    }
-
-    return Array.isArray((value as { games?: unknown }).games);
-  });
-
-  if (!purchasedEntry) {
-    throw new Error('PlayStation collection: purchasedTitlesRetrieve(...) not found in ROOT_QUERY');
-  }
-
-  const collectionNode = purchasedEntry[1] as { games?: unknown; pageInfo?: unknown };
-  const games = Array.isArray(collectionNode.games) ? collectionNode.games : [];
+  const purchasedEntries = Object.entries(rootQuery).filter(([key]) => key.startsWith('purchasedTitlesRetrieve('));
+  if (purchasedEntries.length !== 1) throw new Error('Missing or ambiguous PlayStation collection query');
+  const collectionNode = purchasedEntries[0][1] as { games?: unknown; pageInfo?: unknown } | null;
+  if (!collectionNode || !Array.isArray(collectionNode.games)) throw new Error('Invalid PlayStation games list');
+  const games = collectionNode.games;
 
   let pageInfo: PlaystationCollectionPageInfo | null = null;
   if (collectionNode.pageInfo && typeof collectionNode.pageInfo === 'object') {
@@ -1182,95 +1209,64 @@ async function fetchPlaystationCollectionWithPagination(url: string, reportProgr
   accountId: string | null;
   onlineId: string | null;
   games: unknown[];
+  pagesCount: number;
   pageInfo: PlaystationCollectionPageInfo | null;
 }> {
   const allGames: unknown[] = [];
+  const seenPages = new Set<string>();
   let accountId: string | null = null;
   let onlineId: string | null = null;
-  let lastPageInfo: PlaystationCollectionPageInfo | null = null;
-  let page = 1;
-  let expectedPages: number | null = null;
-  let expectedPageSize: number | null = null;
-
-  while (page <= 50) { // todo: probably this should not be hardcoded
-
+  let expectedTotal: number | undefined;
+  for (let page = 1; page <= 50; page++) {
     const requestUrl = page === 1 ? url : buildPlaystationCollectionPageUrl(url, page);
-    console.log('[gg.deals-extension][background] FETCH_PLAYSTATION_COLLECTION requesting page:', page, requestUrl);
-
     const html = await fetchPlaystationCollectionHtml(requestUrl);
-    const nextDataPayload = extractPlaystationNextDataPayload(html);
-    const pageData = extractPlaystationCollectionPageData(nextDataPayload);
-
-    const pageAccountId = extractPlaystationAccountId(nextDataPayload);
-    if (accountId && pageAccountId && pageAccountId !== accountId) {
+    const nextData = extractPlaystationNextDataPayload(html);
+    const currentAccount = extractPlaystationAccountId(nextData);
+    if (!currentAccount || (accountId && currentAccount !== accountId)) {
       throw new Error('PlayStation account changed during collection sync');
     }
-    accountId ??= pageAccountId;
-    if (!onlineId) {
-      onlineId = extractPlaystationOnlineId(nextDataPayload);
+    accountId = currentAccount;
+    onlineId ??= extractPlaystationOnlineId(nextData);
+    const { games, pageInfo, page: reportedPage } = extractPlaystationCollectionPageData(nextData);
+    const total = pageInfo?.totalCount;
+    if ((reportedPage !== undefined && reportedPage !== page) || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0
+      || (expectedTotal !== undefined && expectedTotal !== total)
+      || pageInfo?.offset !== allGames.length || typeof pageInfo.isLast !== 'boolean') {
+      throw new Error('Invalid PlayStation collection pagination');
     }
-
-    allGames.push(...pageData.games);
-    lastPageInfo = pageData.pageInfo;
-
-    const size = pageData.pageInfo?.size;
-    const totalCount = pageData.pageInfo?.totalCount;
-    if (typeof size === 'number' && size > 0) {
-      expectedPageSize = Math.max(expectedPageSize ?? 0, size);
+    expectedTotal = total;
+    if (games.some(game => !game || typeof game !== 'object'
+      || !(('productId' in game && game.productId) || ('conceptId' in game && game.conceptId)))) {
+      throw new Error('Invalid PlayStation collection game');
     }
-    if (expectedPageSize !== null && typeof totalCount === 'number' && totalCount >= 0) {
-      expectedPages = Math.max(page, Math.ceil(totalCount / expectedPageSize));
+    const signature = JSON.stringify(games.map(game => {
+      const { productId, conceptId } = game as { productId?: string; conceptId?: string };
+      return [productId, conceptId];
+    }));
+    if (seenPages.has(signature)) throw new Error('Repeated PlayStation collection page');
+    seenPages.add(signature);
+    allGames.push(...games);
+    if (allGames.length > total || (games.length === 0 && total > 0) || pageInfo.isLast !== (allGames.length === total)) {
+      throw new Error('Incomplete PlayStation collection');
     }
-
-    const isLast = pageData.pageInfo?.isLast === true;
-    console.log('[gg.deals-extension][background] FETCH_PLAYSTATION_COLLECTION page stats:', {
-      page,
-      pageGames: pageData.games.length,
-      totalGames: allGames.length,
-      isLast,
-      expectedPageSize: expectedPageSize ?? '<unknown>',
-      expectedPages: expectedPages ?? '<unknown>'
-    });
-
-    reportProgress?.({
-      sourceId: PLAYSTATION_SOURCE_ID,
-      currentPage: page,
-      totalPages: expectedPages ?? (isLast ? page : null)
-    });
-
-    if (isLast) {
-      break;
-    }
-
-    if (expectedPages !== null && page >= expectedPages) {
-      break;
-    }
-
-    if (pageData.games.length === 0 && expectedPages === null) {
-      break;
-    }
-
-    page += 1;
+    const estimatedPages = pageInfo.size && pageInfo.size > 0 ? Math.ceil(total / pageInfo.size) : null;
+    reportProgress?.({ sourceId: PLAYSTATION_SOURCE_ID, currentPage: page, totalPages: pageInfo.isLast ? page : estimatedPages });
+    if (pageInfo.isLast) return { accountId, onlineId, games: allGames, pageInfo, pagesCount: page };
   }
-
-  return {
-    accountId,
-    onlineId,
-    games: allGames,
-    pageInfo: lastPageInfo
-  };
+  throw new Error('PlayStation collection exceeded its page limit');
 }
 
 function getNintendoTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function getNintendoNonNegativeInteger(value: number | null | undefined): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return null;
+function verifyNintendoPage(info: NintendoOffsetInfo | undefined, offset: number, length: number, previousTotal?: number): number {
+  if (!info || info.offset !== offset || !Number.isSafeInteger(info.total) || info.total < 0
+    || (previousTotal !== undefined && info.total !== previousTotal)
+    || offset + length > info.total || (length === 0 && offset < info.total)) {
+    throw new Error('Incomplete Nintendo pagination');
   }
-
-  return Math.floor(value);
+  return info.total;
 }
 
 // Both the wishlist persisted query hash and the Savanna client ID are SHA-256 hex strings.
@@ -1764,6 +1760,7 @@ async function fetchNintendoWishlistPage(
   const response = await fetch(requestUrl, {
     method: 'GET',
     credentials: 'include',
+    redirect: 'error',
     cache: 'no-store',
     headers: {
       'Accept': 'application/graphql-response+json, application/graphql+json, application/json, text/event-stream, multipart/mixed',
@@ -1799,11 +1796,11 @@ async function fetchNintendoWishlistPage(
     throw new NintendoWishlistQueryHashError('NINTENDO_QUERY_HASH_OUTDATED');
   }
 
-  if (!response.ok) {
+  if (response.status !== 200) {
     throw new Error(getNintendoGraphqlErrorMessage(payload, response.status));
   }
 
-  if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+  if (payload.errors !== undefined && (!Array.isArray(payload.errors) || payload.errors.length > 0)) {
     throw new Error(getNintendoGraphqlErrorMessage(payload, response.status));
   }
 
@@ -1828,20 +1825,19 @@ async function fetchNintendoWishlistWithPagination(
   queryHash: string,
   savannaClientId: string,
   reportProgress?: PaginationProgressReporter
-): Promise<NintendoWishlistItem[]> {
+): Promise<{ items: NintendoWishlistItem[]; pagesCount: number }> {
   const country = extractNintendoSessionCountry(session);
   const idToken = getNintendoTrimmedString(session.idToken);
 
-  if (!country) {
-    throw new Error('Nintendo session is missing country info required for wishlist request');
+  if (!country || !idToken || !extractNintendoAccountId(session)) {
+    throw new Error('NINTENDO_AUTH_REQUIRED');
   }
 
   const seenNsUids = new Set<string>();
   const allItems: NintendoWishlistItem[] = [];
   let offset = 0;
   let page = 1;
-  let fetchedItemsCount = 0;
-  let expectedTotalPages: number | null = null;
+  let total: number | undefined;
 
   // Safety guard against infinite loops when the backend keeps returning unexpected totals
   const maxPages = 200;
@@ -1855,17 +1851,17 @@ async function fetchNintendoWishlistWithPagination(
     const payload = await fetchNintendoWishlistPage(requestUrl, savannaClientId);
 
     const wishlistItems = payload.data?.account?.wishlist?.wishlistItems;
-    const pageItems = wishlistItems?.items ?? [];
+    if (!wishlistItems || !Array.isArray(wishlistItems.items)) throw new Error('Invalid Nintendo wishlist');
+    const pageItems = wishlistItems.items;
+    total = verifyNintendoPage(wishlistItems.offsetInfo, offset, pageItems.length, total);
 
     for (const item of pageItems) {
-      const nsUid = getNintendoTrimmedString(item.nsUid);
-      if (nsUid) {
-        if (seenNsUids.has(nsUid)) {
-          continue;
-        }
-        seenNsUids.add(nsUid);
+      const nsUid = String(item?.nsUid ?? '');
+      if (!/^[1-9]\d*$/.test(nsUid) || seenNsUids.has(nsUid)) throw new Error('Invalid or repeated Nintendo wishlist item');
+      seenNsUids.add(nsUid);
+      if (item.itemV2 !== null && typeof item.itemV2?.__typename !== 'string') {
+        throw new Error('Invalid Nintendo wishlist item type');
       }
-
       if (!isNintendoWishlistItemAccepted(item)) {
         continue;
       }
@@ -1873,54 +1869,21 @@ async function fetchNintendoWishlistWithPagination(
       allItems.push(item);
     }
 
-    fetchedItemsCount += pageItems.length;
-
-    const offsetInfo = (wishlistItems?.offsetInfo && typeof wishlistItems.offsetInfo === 'object')
-      ? wishlistItems.offsetInfo as NintendoWishlistOffsetInfo
-      : null;
-    const totalValue = getNintendoNonNegativeInteger(offsetInfo?.total);
-    expectedTotalPages = totalValue !== null
-      ? Math.max(1, Math.ceil(totalValue / NINTENDO_WISHLIST_PAGE_SIZE))
-      : expectedTotalPages;
-
-    console.log('[gg.deals-extension][background] FETCH_NINTENDO_WISHLIST page stats:', {
-      page,
-      pageItems: pageItems.length,
-      acceptedItems: allItems.length,
-      fetchedItemsCount,
-      total: totalValue ?? '<unknown>'
-    });
-
-    reportProgress?.({
-      sourceId: NINTENDO_SOURCE_ID,
-      currentPage: page,
-      totalPages: expectedTotalPages
-    });
-
-    if (pageItems.length === 0) {
-      break;
+    reportProgress?.({ sourceId: NINTENDO_SOURCE_ID, currentPage: page,
+      totalPages: Math.max(1, Math.ceil(total / NINTENDO_WISHLIST_PAGE_SIZE)) });
+    offset += pageItems.length;
+    if (offset === total) {
+      if (total && !allItems.length) throw new Error('Nintendo wishlist contains only unsupported items');
+      return { items: allItems, pagesCount: page };
     }
-
-    if (totalValue !== null && fetchedItemsCount >= totalValue) {
-      break;
-    }
-
-    // Fallback when offsetInfo.total is missing or invalid
-    if (totalValue === null && pageItems.length < NINTENDO_WISHLIST_PAGE_SIZE) {
-      break;
-    }
-
-    offset += NINTENDO_WISHLIST_PAGE_SIZE;
-    page += 1;
+    page++;
   }
-
-  return allItems;
 }
 
 async function fetchNintendoWishlistWithCurrentFrontendConfig(
   session: NintendoSessionResponse,
   reportProgress?: PaginationProgressReporter
-): Promise<NintendoWishlistItem[]> {
+): Promise<{ items: NintendoWishlistItem[]; pagesCount: number }> {
   const { queryHash, savannaClientId, usesStoredValues } = await getNintendoWishlistFrontendConfig();
   try {
     return await fetchNintendoWishlistWithPagination(
@@ -2011,6 +1974,7 @@ async function fetchNintendoCollectionPage(
   const response = await fetch(NINTENDO_GRAPHQL_URL, {
     method: 'POST',
     credentials: 'include',
+    redirect: 'error',
     cache: 'no-store',
     headers: {
       'Accept': 'application/graphql-response+json, application/graphql+json, application/json, text/event-stream, multipart/mixed',
@@ -2060,7 +2024,7 @@ async function fetchNintendoCollectionPage(
   if (isNintendoGraphqlAuthError(payload)) {
     throw new Error('NINTENDO_AUTH_REQUIRED');
   }
-  if (!response.ok || (Array.isArray(payload.errors) && payload.errors.length > 0)) {
+  if (response.status !== 200 || (payload.errors !== undefined && (!Array.isArray(payload.errors) || payload.errors.length > 0))) {
     throw new Error(getNintendoCollectionGraphqlErrorMessage(payload, response.status));
   }
 
@@ -2075,12 +2039,12 @@ async function fetchNintendoCollectionWithPagination(
   bootstrap: NintendoCollectionBootstrap,
   isHidden: boolean,
   reportProgress?: PaginationProgressReporter
-): Promise<NintendoCollectionView[]> {
+): Promise<{ views: NintendoCollectionView[]; pagesCount: number }> {
   const allViews: NintendoCollectionView[] = [];
   let offset = 0;
   let page = 1;
-  let fetchedViewsCount = 0;
-  let expectedTotalPages: number | null = null;
+  let total: number | undefined;
+  const seenIds = new Set<string>();
   const maxPages = 200;
 
   while (true) {
@@ -2090,48 +2054,27 @@ async function fetchNintendoCollectionWithPagination(
 
     const payload = await fetchNintendoCollectionPage(bootstrap, offset, isHidden);
     const vgcViews = payload.data?.account?.vgc?.vgcViews;
-    const pageViews = vgcViews?.views ?? [];
+    if (!vgcViews || !Array.isArray(vgcViews.views)) throw new Error('Invalid Nintendo collection');
+    const pageViews = vgcViews.views;
+    total = verifyNintendoPage(vgcViews.offsetInfo, offset, pageViews.length, total);
     for (const view of pageViews) {
       const id = getNintendoTrimmedString(view.id);
-      if (!id) {
-        throw new Error('Nintendo collection: a VGC view is missing id');
+      if (!id || seenIds.has(id)) {
+        throw new Error('Invalid or repeated Nintendo collection item');
       }
+      seenIds.add(id);
       allViews.push(view);
     }
 
-    fetchedViewsCount += pageViews.length;
-    const offsetInfo = vgcViews?.offsetInfo && typeof vgcViews.offsetInfo === 'object'
-      ? vgcViews.offsetInfo as NintendoCollectionOffsetInfo
-      : null;
-    const totalValue = getNintendoNonNegativeInteger(offsetInfo?.total);
-    expectedTotalPages = totalValue !== null
-      ? Math.max(1, Math.ceil(totalValue / NINTENDO_COLLECTION_PAGE_SIZE))
-      : expectedTotalPages;
-
-    console.log('[gg.deals-extension][background] FETCH_NINTENDO_COLLECTION page stats:', {
-      page,
-      offset,
-      isHidden,
-      pageViews: pageViews.length,
-      fetchedViewsCount,
-      total: totalValue ?? '<unknown>'
-    });
-    reportProgress?.({ sourceId: NINTENDO_SOURCE_ID, currentPage: page, totalPages: expectedTotalPages });
-
-    if (pageViews.length === 0 || (totalValue !== null && fetchedViewsCount >= totalValue)) {
-      break;
-    }
-    if (totalValue === null && pageViews.length < NINTENDO_COLLECTION_PAGE_SIZE) {
-      break;
-    }
-    offset += NINTENDO_COLLECTION_PAGE_SIZE;
-    page += 1;
+    reportProgress?.({ sourceId: NINTENDO_SOURCE_ID, currentPage: page,
+      totalPages: Math.max(1, Math.ceil(total / NINTENDO_COLLECTION_PAGE_SIZE)) });
+    offset += pageViews.length;
+    if (offset === total) return { views: allViews, pagesCount: page };
+    page++;
   }
-
-  return allViews;
 }
 
-// Views can repeat across pages and between the visible and hidden lists.
+// The same view can occur in both the visible and hidden lists.
 function dedupeNintendoCollectionViews(views: NintendoCollectionView[]): NintendoCollectionView[] {
   const seenIds = new Set<string>();
   return views.filter((view) => {
@@ -2372,6 +2315,8 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       const response = await fetch(steamUrl.toString(), {
         method: 'GET',
         credentials: 'include',
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
         cache: 'no-store',
         headers: {
           'Accept': 'application/json',
@@ -2382,7 +2327,7 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
         }
       });
       console.log('[gg.deals-extension][background] FETCH_STEAM_USERDATA status:', response.status);
-      if (!response.ok) {
+      if (response.status !== 200) {
         throw new Error(`HTTP ${response.status}`);
       }
 
@@ -2405,11 +2350,14 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       console.log('[gg.deals-extension][background] FETCH_STEAM_ACCOUNT_NAME start');
       const response = await fetch('https://store.steampowered.com/', {
         method: 'GET',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
         credentials: 'include'
       });
 
       console.log('[gg.deals-extension][background] FETCH_STEAM_ACCOUNT_NAME status:', response.status);
-      if (!response.ok) {
+      if (response.status !== 200) {
         throw new Error(`HTTP ${response.status}`);
       }
 
@@ -2554,14 +2502,14 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       if (message.isWishlist) {
         const wishlistData = await fetchEpicWishlistWithRetry(message.accessToken, message.accountId);
         console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS wishlist success');
-        return { ok: true, data: wishlistData };
+        return { ok: true, data: wishlistData, pagesCount: 1 };
       }
 
-      const allRecords = await fetchEpicLibraryItemsWithPagination(message.accessToken, (progress) => {
+      const collection = await fetchEpicLibraryItemsWithPagination(message.accessToken, (progress) => {
         sendPaginationProgressToTab(sender.tab?.id, progress);
       });
-      console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS success, total records:', allRecords.length);
-      return { ok: true, data: allRecords };
+      console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS success, total records:', collection.records.length);
+      return { ok: true, data: collection.records, pagesCount: collection.pagesCount };
     } catch (error) {
       console.error('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS error:', error);
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -2662,7 +2610,7 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
     try {
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_WISHLIST start');
       const session = await getNintendoSession();
-      const items = await fetchNintendoWishlistWithCurrentFrontendConfig(session, (progress) => {
+      const { items, pagesCount } = await fetchNintendoWishlistWithCurrentFrontendConfig(session, (progress) => {
         sendPaginationProgressToTab(sender.tab?.id, progress);
       });
       const accountId = extractNintendoAccountId(session);
@@ -2672,7 +2620,7 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
 
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_WISHLIST accountId:', accountId || '<missing>');
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_WISHLIST total items:', items.length);
-      return { ok: true, data: { accountId, username: '', items } };
+      return { ok: true, data: { accountId, username: '', items, pagesCount } };
     } catch (error) {
       console.error('[gg.deals-extension][background] FETCH_NINTENDO_WISHLIST error:', error);
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -2691,13 +2639,18 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
         (progress) => sendPaginationProgressToTab(sender.tab?.id, progress)
       );
       const hiddenItems = await fetchNintendoCollectionWithPagination(bootstrap, true);
-      const deduplicatedItems = dedupeNintendoCollectionViews([...visibleItems, ...hiddenItems]);
+      const deduplicatedItems = dedupeNintendoCollectionViews([...visibleItems.views, ...hiddenItems.views]);
       const items = excludeNintendoDlcOnlyViews(deduplicatedItems);
+      if (deduplicatedItems.length && !items.length) throw new Error('Nintendo collection contains only excluded items');
+      if (items.some(view => typeof view.applicationId !== 'string' || !/^[0-9a-f]{16}$/i.test(view.applicationId))) {
+        throw new Error('Invalid Nintendo application ID');
+      }
+      const pagesCount = visibleItems.pagesCount + hiddenItems.pagesCount;
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_COLLECTION DLC-only views excluded:', deduplicatedItems.length - items.length);
 
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_COLLECTION accountId:', bootstrap.accountId || '<missing>');
       console.log('[gg.deals-extension][background] FETCH_NINTENDO_COLLECTION total views:', items.length);
-      return { ok: true, data: { accountId: bootstrap.accountId, username: bootstrap.username, items } };
+      return { ok: true, data: { accountId: bootstrap.accountId, username: bootstrap.username, items, pagesCount } };
     } catch (error) {
       console.error('[gg.deals-extension][background] FETCH_NINTENDO_COLLECTION error:', error);
       const errorMessage = error instanceof Error ? error.message : String(error);

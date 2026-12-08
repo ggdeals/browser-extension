@@ -200,7 +200,7 @@ export class XboxCollectionClient {
             try { data = JSON.parse(new TextDecoder().decode(bytes)); }
             catch { throw new Error('Xbox returned invalid JSON'); }
             if (!object(data)) throw new Error('Xbox returned an invalid response');
-            if (!response.ok || data.error !== undefined || data.XErr !== undefined) {
+            if (!response.ok || (url === COLLECTIONS_URL && response.status !== 200) || data.error !== undefined || data.XErr !== undefined) {
                 const originRejected = (Array.isArray(data.error_codes) && data.error_codes.includes(90023))
                     || (typeof data.error_description === 'string'
                         && /\bAADSTS90023\b|Cross-origin token redemption is permitted only/i.test(data.error_description));
@@ -430,6 +430,9 @@ export class XboxCollectionClient {
         if (!Array.isArray(data.items)
             || (data.continuationToken !== undefined && data.continuationToken !== null && typeof data.continuationToken !== 'string')) {
             throw new Error('Xbox returned an invalid collection page');
+        }
+        if (!data.items.length && Object.keys(data).some(key => key !== 'items' && key !== 'continuationToken')) {
+            throw new Error('Unrecognized empty Xbox collection response');
         }
         // Only allowlisted license fields cross into the page, never identities
         // or authorization data embedded in other parts of the response.

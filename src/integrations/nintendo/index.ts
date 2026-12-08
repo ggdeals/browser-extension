@@ -1,3 +1,4 @@
+import { completedImport } from '../../utils/sync-completeness';
 import { createAccountSync } from '../../utils/sync-account';
 import {
     EXTENSION_VERSION,
@@ -51,23 +52,18 @@ function formatNintendoAccountLabel(account: NintendoAccount): string {
 
 type NintendoCollectionPayload = NintendoAccountPayload & {
     items?: unknown[];
+    pagesCount?: number;
 };
 
 // Full Nintendo GraphQL wishlist item objects, kept 1:1 as returned by the InfiniteScrollWishlist query
 type NintendoWishlistPayload = NintendoAccountPayload & {
     items?: unknown[];
+    pagesCount?: number;
 };
 
 type SyncTarget = 'collection' | 'wishlist';
 
 const MESSAGE_TIMEOUT_MS = 180000;
-
-function isNintendoEmptyDataError(error: unknown): boolean {
-    const errorMessage = toErrorMessage(error);
-    return errorMessage.includes('Nintendo wishlist data payload is missing in response')
-        || errorMessage.includes('Nintendo wishlist is empty')
-        || errorMessage.includes('Nintendo collection is empty');
-}
 
 function isNintendoManualRefreshRequiredError(error: unknown): boolean {
     return toErrorMessage(error).includes('NINTENDO_WISHLIST_MANUAL_REFRESH_REQUIRED');
@@ -250,9 +246,9 @@ export async function syncCollectionByImportUrl(
     if (accountId !== account.accountId) {
         throw new Error('Nintendo account changed during collection sync');
     }
-    const games = Array.isArray(collectionData.items) ? collectionData.items : [];
-    if (games.length === 0) {
-        throw new Error('Nintendo collection is empty');
+    const games = collectionData.items;
+    if (!Array.isArray(games) || !collectionData.pagesCount || collectionData.pagesCount < 2) {
+        throw new Error('Incomplete Nintendo collection');
     }
 
     const targetUrl = new URL(importUrl, window.location.origin).toString();
@@ -260,6 +256,7 @@ export async function syncCollectionByImportUrl(
         version: EXTENSION_VERSION,
         accountId: account.accountId,
         username: account.username,
+        ...completedImport(collectionData.pagesCount, games.length),
         data: [
             {
                 games
@@ -301,18 +298,14 @@ export async function syncWishlistByImportUrl(
 
     // Nintendo wishlist items are full GraphQL item objects fetched by the background handler
     const data = wishlistData.items;
-    if (typeof data === 'undefined' || data === null) {
-        throw new Error('Nintendo wishlist data payload is missing in response');
-    }
-    if (!Array.isArray(data) || data.length === 0) {
-        throw new Error('Nintendo wishlist is empty');
-    }
+    if (!Array.isArray(data)) throw new Error('Invalid Nintendo wishlist data');
 
     const targetUrl = new URL(importUrl, window.location.origin).toString();
     const importPayload = {
         version: EXTENSION_VERSION,
         accountId: account.accountId,
         username: account.username,
+        ...completedImport(wishlistData.pagesCount, data.length),
         data
     };
     await accountSync.postImportWithAccountMismatchRecovery(targetUrl, importPayload);
@@ -435,13 +428,6 @@ function bindSyncButton(element: Element): void {
                 return;
             }
 
-            if (isNintendoEmptyDataError(error)) {
-                const emptyDataMessage = syncTarget === 'collection'
-                    ? NINTENDO_SYNC_ERROR_MESSAGES.emptyCollection
-                    : NINTENDO_SYNC_ERROR_MESSAGES.emptyWishlist;
-                await showWarningToast(emptyDataMessage);
-                return;
-            }
 
             console.error('[gg.deals-extension] Nintendo connecting failed:', error);
             await showErrorToast(NINTENDO_SYNC_ERROR_MESSAGES.generic);

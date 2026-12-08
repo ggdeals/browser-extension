@@ -272,8 +272,8 @@ export async function syncCollectionByImportUrl(
         pages.push({ items: page.items });
         totalItems += page.items.length;
         options.onProgress?.(pages.length);
-        if (!page.continuationToken) break;
-        if (typeof page.continuationToken !== 'string' || seen.has(page.continuationToken)) {
+        if (page.continuationToken == null) break;
+        if (typeof page.continuationToken !== 'string' || !page.continuationToken.trim() || seen.has(page.continuationToken)) {
             throw new Error('Xbox repeated or returned an invalid continuation token');
         }
         seen.add(page.continuationToken);
@@ -281,6 +281,7 @@ export async function syncCollectionByImportUrl(
     }
     checkCanceled(options.signal);
     if (Date.now() >= deadline) throw new Error('Xbox collection pagination time limit exceeded');
+    if (totalItems === 0 && pages.length !== 1) throw new Error('Unconfirmed empty Xbox collection across multiple pages');
     const payload = { version: EXTENSION_VERSION, accountId: account.accountId, username: account.username,
         complete: true, pagesCount: pages.length, totalItems, data: pages };
     await accountSync.postImportWithAccountMismatchRecovery(targetUrl, payload);
