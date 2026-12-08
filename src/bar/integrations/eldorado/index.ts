@@ -1,6 +1,7 @@
 import type { DomainPageRule } from '../types';
+import { getLdJsonProductNodes, normalizeLdJsonUrlForComparison, type LdJsonObject } from '../../js/product-ld-json-helpers';
 
-function normalizeText(value: string | null | undefined): string | null {
+function normalizeText(value: unknown): string | null {
     if (typeof value !== 'string') {
         return null;
     }
@@ -9,32 +10,51 @@ function normalizeText(value: string | null | undefined): string | null {
     return trimmed.length > 0 ? trimmed : null;
 }
 
-export const resolveEldoradoTitle = (): string | null => {
-    const heading = document.querySelector('h1') as HTMLHeadingElement | null;
-    const headingTitle = normalizeText(heading?.textContent);
-    if (headingTitle) {
-        return headingTitle;
+function getCurrentEldoradoIdentity(): { title: string | null; requestUrl: string } | null {
+    const currentUrl = normalizeLdJsonUrlForComparison(window.location.href);
+
+    for (const product of getLdJsonProductNodes()) {
+        const offers = Array.isArray(product.offers) ? product.offers : [product.offers];
+        for (const offer of offers) {
+            if (!offer || typeof offer !== 'object' || Array.isArray(offer)) {
+                continue;
+            }
+
+            const offerUrl = normalizeText((offer as LdJsonObject).url);
+            if (offerUrl && normalizeLdJsonUrlForComparison(offerUrl) === currentUrl) {
+                return {
+                    title: normalizeText(product.name),
+                    requestUrl: new URL(offerUrl, window.location.href).href,
+                };
+            }
+        }
     }
 
-    const ogTitle = document.querySelector('meta[property="og:title"]') as HTMLMetaElement | null;
-    return normalizeText(ogTitle?.content) ?? normalizeText(document.title);
-};
+    return null;
+}
 
-export const createEldoradoRequestUrl = (url: string): string => {
-    const requestUrl = new URL(url);
-    const variantParams = [...requestUrl.searchParams.entries()].filter(([key]) => /^te_v\d+$/i.test(key));
+export const resolveEldoradoTitle = (): string | null => getCurrentEldoradoIdentity()?.title ?? null;
 
-    requestUrl.search = '';
-    for (const [key, value] of variantParams) {
-        requestUrl.searchParams.append(key, value);
+export async function resolveEldoradoRequestUrl(): Promise<string | null> {
+    const pageUrl = window.location.href;
+    const startedAt = Date.now();
+    let identity = getCurrentEldoradoIdentity();
+    // JSON-LD may arrive after the initial page render.
+    while (!identity && Date.now() - startedAt < 3000 && window.location.href === pageUrl) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+        identity = getCurrentEldoradoIdentity();
     }
-
-    return requestUrl.href;
-};
+    return window.location.href === pageUrl ? identity?.requestUrl ?? null : null;
+}
 
 export const eldoradoPageRule: DomainPageRule = {
     domain: 'eldorado.gg',
+    resolvePageStateKey: () => {
+        const identity = getCurrentEldoradoIdentity();
+        return identity ? JSON.stringify(identity) : null;
+    },
     resolveTitle: resolveEldoradoTitle,
-    resolveRequestUrl: () => createEldoradoRequestUrl(window.location.href),
+    resolveRequestUrl: resolveEldoradoRequestUrl,
+    fallbackToPageUrl: false,
     titleResolveRetryMs: 3000,
 };

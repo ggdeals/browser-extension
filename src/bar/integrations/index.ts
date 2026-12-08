@@ -1,5 +1,8 @@
 import { fanaticalPageRule } from './fanatical';
 import { steamPageRule } from './steam';
+import { gameBilletPageRule } from './gamebillet';
+import { gogPageRule } from './gog';
+import { eaPageRule } from './ea';
 import { epicPageRule } from './epic';
 import { enebaPageRule } from './eneba';
 import { planetplayPageRule } from './planetplay';
@@ -93,6 +96,9 @@ type BottomBarContextOutput = {
 
 const DOMAIN_PAGE_RULES: DomainPageRule[] = [
     steamPageRule,
+    gameBilletPageRule,
+    gogPageRule,
+    eaPageRule,
     fanaticalPageRule,
     epicPageRule,
     enebaPageRule,
@@ -425,7 +431,7 @@ export async function resolveBottomBarPageContext(input: BottomBarContextInput):
         resolveRequestUrlFromDomainIntegration(matchedRule),
         resolveRequestUrlsFromDomainIntegration(matchedRule),
     ]);
-    const fallbackRequestUrl = normalizeUrl(input.windowUrl);
+    const fallbackRequestUrl = matchedRule.fallbackToPageUrl === false ? null : normalizeUrl(input.windowUrl);
     const resolvedRequestUrl = integrationRequestUrl
         ?? (!matchedRule.resolveRequestUrls ? fallbackRequestUrl : null);
     const resolvedRequestUrls = matchedRule.resolveRequestUrls

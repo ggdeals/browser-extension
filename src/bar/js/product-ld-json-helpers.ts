@@ -94,3 +94,7 @@ export function isCurrentPageLdJsonProduct(
     const currentUrl = normalizeLdJsonUrlForComparison(window.location.href);
     return productUrl !== null && productUrl === currentUrl;
 }
+
+export function getCurrentPageLdJsonProduct(): LdJsonObject | null {
+    return getLdJsonProductNodes().find((node) => isCurrentPageLdJsonProduct(node)) ?? null;
+}

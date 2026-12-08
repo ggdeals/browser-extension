@@ -95,6 +95,7 @@ import {
     BAR_WIDTH_EDGE_TO_EDGE,
 } from './constants';
 import { extractPageIdentityFromLdJson } from './ld-json-helpers';
+import { isExcludedProductPageUrl } from './product-page-exclusions';
 import { resolveBottomBarPageContext, waitForRequiredDomainTitle } from '../integrations';
 import {
     loadGGUserSettingsFromChromeStorage,
@@ -391,6 +392,10 @@ function renderBarDebugData(barElement: HTMLElement, debugData: BarDebugData | n
 // }
 
 export function isSupportedProductPage(url: string): boolean {
+    if (isExcludedProductPageUrl(url)) {
+        return false;
+    }
+
     const normalizedUrl = url.replace('://www.', '://');
 
     return PRODUCT_URL_RULES.some((rule) => {
@@ -1019,6 +1024,8 @@ function closeGgDropdowns(barElement: HTMLElement): void {
 }
 
 export async function shouldInjectBottomBar(isStale: () => boolean = () => false): Promise<boolean> {
+    const pageUrl = window.location.href ?? document.URL;
+
     // Early exit if bar is disabled in extension settings
     const settings = await getNormalizedSettings();
     if (!settings.barEnabled) {
@@ -1037,7 +1044,7 @@ export async function shouldInjectBottomBar(isStale: () => boolean = () => false
         ldJsonTitle: ldIdentity.title,
         canonicalUrl: canonicalLink?.href,
         ldJsonRequestUrl: ldIdentity.requestUrl,
-        windowUrl: window.location.href ?? document.URL,
+        windowUrl: pageUrl,
     });
     let title = pageContext.title;
     let hasTitle = typeof title === 'string' && title.trim().length > 0;
@@ -1127,7 +1134,7 @@ export async function shouldInjectBottomBar(isStale: () => boolean = () => false
             region,
             sourcePlatform: pageContext.sourcePlatform,
             ...(!pageContext.omitSourceUrl
-                ? { sourceUrl: window.location.href ?? document.URL }
+                ? { sourceUrl: pageUrl }
                 : {}),
         };
         let endpoint: string;
@@ -1155,6 +1162,10 @@ export async function shouldInjectBottomBar(isStale: () => boolean = () => false
                 url: requestUrl as string,
                 title,
             };
+        }
+
+        if (isStale() || window.location.href !== pageUrl) {
+            return false;
         }
 
         console.log('[gg.deals-extension] Sending runtime message to fetch bottom bar data with context:', payload);

@@ -31,6 +31,7 @@ export type DomainPageRule = {
     requestUrlsExpectedCount?: number;
     eligibilityResolveRetryMs?: number;
     titleResolveRetryMs?: number;
+    fallbackToPageUrl?: boolean;
     omitSourceUrl?: boolean;
 };
 

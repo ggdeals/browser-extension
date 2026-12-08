@@ -27,6 +27,7 @@ let pendingLocationStartedAt = 0;
 let lastHandledPageIdentity = '';
 let lastHandledPageStateKey = null;
 let pendingPageStateSyncTimer = null;
+let pendingPageStateKey = null;
 
 async function updateDebugBadgeForBlacklistedPagesOnly() {
   const currentHostname = String(window.location.hostname ?? '').trim().toLowerCase();
@@ -218,11 +219,20 @@ function readPageStateKey() {
   return resolveBottomBarPageStateKey(window.location.hostname);
 }
 
-function schedulePageStateSync(source = 'unknown') {
+function schedulePageStateSync(pageStateKey, source = 'unknown') {
   if (pendingPageStateSyncTimer !== null) {
+    if (pageStateKey === pendingPageStateKey) {
+      return;
+    }
     window.clearTimeout(pendingPageStateSyncTimer);
+    pendingPageStateSyncTimer = null;
   }
 
+  if (pageStateKey === lastHandledPageStateKey) {
+    return;
+  }
+
+  pendingPageStateKey = pageStateKey;
   pendingPageStateSyncTimer = window.setTimeout(() => {
     pendingPageStateSyncTimer = null;
     const currentPageStateKey = readPageStateKey();
@@ -314,9 +324,7 @@ function installMutationUrlWatcher() {
       return;
     }
 
-    if (readPageStateKey() !== lastHandledPageStateKey) {
-      schedulePageStateSync('mutation-observer-page-state');
-    }
+    schedulePageStateSync(readPageStateKey(), 'mutation-observer-page-state');
   });
 
   observer.observe(observerTarget, {

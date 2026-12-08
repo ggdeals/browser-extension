@@ -22,13 +22,14 @@ function normalizeIgdbUrl(value: string | null): string | null {
     try {
         const url = new URL(value, window.location.href);
         const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
-        const isIgdbUrl = hostname === 'igdb.com' || hostname.endsWith('.igdb.com');
+        const isIgdbUrl = hostname === 'igdb.com' && /^\/games\/[^/]+\/?$/i.test(url.pathname);
 
-        if (!isIgdbUrl) {
+        if (url.protocol !== 'https:' || !isIgdbUrl) {
             return null;
         }
 
         url.hash = '';
+        url.search = '';
         return url.href;
     } catch {
         return null;
@@ -48,13 +49,23 @@ function findIgdbLink(): string | null {
     return null;
 }
 
-export function resolveTwitchRequestUrl(): string {
-    return findIgdbLink() ?? window.location.href;
+export async function resolveTwitchRequestUrl(): Promise<string | null> {
+    const pageUrl = window.location.href;
+    const startedAt = Date.now();
+    let igdbUrl = findIgdbLink();
+    // Wait briefly for the link. The page-state watcher retries if it appears later.
+    while (!igdbUrl && Date.now() - startedAt < 3000 && window.location.href === pageUrl) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+        igdbUrl = findIgdbLink();
+    }
+    return window.location.href === pageUrl ? igdbUrl : null;
 }
 
 export const twitchPageRule: DomainPageRule = {
     domain: 'twitch.tv',
+    resolvePageStateKey: findIgdbLink,
     resolveTitle: resolveTwitchTitle,
     resolveRequestUrl: resolveTwitchRequestUrl,
+    fallbackToPageUrl: false,
     titleResolveRetryMs: 5000,
 };
