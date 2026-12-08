@@ -19,6 +19,7 @@ export const EPIC_ID_LOGIN_URL: string = 'https://www.epicgames.com/id/login?';
 export const EPIC_SOURCE_ID: number = 128;
 export const EPIC_TOKEN_STORAGE_KEY: string = 'ggdeals.epic.token';
 export const EPIC_TOKEN_EXPIRY_SKEW_MS: number = 60000;
+export const EPIC_AUTH_REQUIRED: string = 'EPIC_AUTH_REQUIRED';
 export const EPIC_STORE_AUTH_HEALTHCHECK_URL: string = 'https://store.epicgames.com/auth-healthcheck';
 export const EPIC_STORE_WISHLIST_PAGE_URL: string = 'https://store.epicgames.com/wishlist';
 export const EPIC_STORE_WISHLIST_URL: string = 'https://store.epicgames.com/graphql';

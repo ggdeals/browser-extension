@@ -33,6 +33,9 @@ async function fetchWishlist(accessToken: string, accountId: string, timeoutMs =
         headers: { Accept: 'application/json', Authorization: `bearer ${accessToken}` },
         signal: AbortSignal.timeout(timeoutMs)
     });
+    if (response.status === 401) {
+        throw new EpicWishlistNotLoggedInError();
+    }
     const payload = await response.json() as EpicWishlistResponse;
     const errors = Array.isArray(payload?.errors) ? payload.errors : [];
     // Epic also returns this authentication error inside HTTP 200/500 GraphQL responses.

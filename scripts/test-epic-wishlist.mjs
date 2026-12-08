@@ -94,6 +94,18 @@ test('a working session returns the wishlist without refreshing or opening tabs'
     assert.equal(harness.events.length, 1);
 });
 
+test('HTTP 401 with a non-JSON body refreshes the store session before retrying', async () => {
+    let wishlistRequests = 0;
+    const harness = loadWishlist(event => {
+        if (event.url.pathname === '/auth-healthcheck') return response({});
+        if (++wishlistRequests === 1) return new Response('Unauthorized', { status: 401 });
+        return success();
+    });
+    assert.deepEqual(await harness.run(), items);
+    assert.equal(harness.events[1].url.pathname, '/auth-healthcheck');
+    assert.equal(wishlistRequests, 2);
+});
+
 for (const status of [200, 500]) {
     test(`GraphQL notLoggedIn (HTTP ${status}) awaits cookie refresh before retrying`, async () => {
         let finishRefresh;

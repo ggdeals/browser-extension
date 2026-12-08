@@ -1,5 +1,6 @@
 import {
   EPIC_AUTH_CODE_URL,
+  EPIC_AUTH_REQUIRED,
   EPIC_LIBRARY_ITEMS_URL,
   EPIC_OAUTH_CLIENT_ID,
   EPIC_OAUTH_CLIENT_SECRET,
@@ -96,6 +97,7 @@ type RefreshEpicTokenMessage = {
 type FetchEpicLibraryItemsMessage = {
   type: 'FETCH_EPIC_LIBRARY_ITEMS';
   accessToken: string;
+  accountId?: string;
   isWishlist?: boolean;
 };
 
@@ -582,8 +584,14 @@ async function exchangeEpicToken(tokenBody: URLSearchParams, operationLabel: str
 
   console.log(`[gg.deals-extension][background] ${operationLabel} status:`, tokenResponse.status);
 
+  if (tokenResponse.status === 401) {
+    throw new Error(EPIC_AUTH_REQUIRED);
+  }
   const tokenData = await tokenResponse.json() as EpicTokenData;
   console.log(`[gg.deals-extension][background] ${operationLabel} payload keys:`, Object.keys(tokenData ?? {}));
+  if (tokenData.error === 'invalid_grant') {
+    throw new Error(EPIC_AUTH_REQUIRED);
+  }
   if (!tokenResponse.ok || typeof tokenData.error === 'string') {
     const description = typeof tokenData.error_description === 'string' ? tokenData.error_description : undefined;
     const messageText = typeof tokenData.errorMessage === 'string' ? tokenData.errorMessage : undefined;
@@ -598,11 +606,15 @@ async function fetchEpicAuthCodeFromSession(): Promise<string> {
   console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN auth code URL:', EPIC_AUTH_CODE_URL);
   const authCodeResponse = await fetch(EPIC_AUTH_CODE_URL, {
     method: 'GET',
-    credentials: 'include'
+    credentials: 'include',
+    cache: 'no-store'
   });
 
   console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN auth code status:', authCodeResponse.status);
 
+  if (authCodeResponse.status === 401) {
+    throw new Error(EPIC_AUTH_REQUIRED);
+  }
   const authCodeData = await authCodeResponse.json() as { authorizationCode?: string; errorMessage?: string; error?: string };
   console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN auth code payload keys:', Object.keys(authCodeData ?? {}));
 
@@ -646,11 +658,18 @@ function wait(ms: number): Promise<void> {
   });
 }
 
-async function fetchEpicWishlistWithRetry(accessToken: string): Promise<unknown> {
-  const storedToken = await readStoredEpicToken();
-  const accountId = typeof storedToken?.account_id === 'string' ? storedToken.account_id.trim() : '';
+async function fetchEpicWishlistWithRetry(accessToken: string, requestedAccountId?: string): Promise<unknown> {
+  let accountId = typeof requestedAccountId === 'string' ? requestedAccountId.trim() : '';
+  // Content scripts loaded before an extension update may still omit accountId.
   if (!accountId) {
-    throw new Error('Missing account_id in stored Epic token');
+    const storedToken = await readStoredEpicToken();
+    if (storedToken?.access_token !== accessToken) {
+      throw new Error(EPIC_AUTH_REQUIRED);
+    }
+    accountId = typeof storedToken.account_id === 'string' ? storedToken.account_id.trim() : '';
+  }
+  if (!accountId) {
+    throw new Error(EPIC_AUTH_REQUIRED);
   }
 
   return fetchEpicWishlist(accessToken, accountId);
@@ -684,6 +703,9 @@ async function fetchEpicLibraryItemsWithPagination(
 
     console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS page status:', libraryResponse.status);
 
+    if (libraryResponse.status === 401) {
+      throw new Error(EPIC_AUTH_REQUIRED);
+    }
     const libraryData = await libraryResponse.json() as EpicLibraryResponse;
     if (!libraryResponse.ok) {
       throw new Error(libraryData?.errorMessage ?? `HTTP ${libraryResponse.status}`);
@@ -2463,20 +2485,11 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       const storedToken = await readStoredEpicToken();
       if (message.forceFresh) {
         console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN checking current Epic web session');
-        try {
-          const freshToken = await fetchEpicTokenByAuthorizationCode();
-          const persistedFreshToken = await saveEpicToken(preserveEpicRefreshToken(freshToken, storedToken));
-          console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN current Epic web session verified');
-          return { ok: true, data: persistedFreshToken };
-        } catch (freshError) {
-          const freshErrorMessage = freshError instanceof Error ? freshError.message : String(freshError);
-          if (freshErrorMessage.includes('authorizationCode missing in Epic response') && storedToken && isEpicTokenStillValid(storedToken)) {
-            console.warn('[gg.deals-extension][background] FETCH_EPIC_TOKEN Epic did not issue another authorization code; using the last verified valid token');
-            return { ok: true, data: storedToken };
-          }
-
-          throw freshError;
-        }
+        // A valid cached token alone cannot identify the current browser account.
+        const freshToken = await fetchEpicTokenByAuthorizationCode();
+        const persistedFreshToken = await saveEpicToken(preserveEpicRefreshToken(freshToken, storedToken));
+        console.log('[gg.deals-extension][background] FETCH_EPIC_TOKEN current Epic web session verified');
+        return { ok: true, data: persistedFreshToken };
       }
 
       if (storedToken) {
@@ -2539,7 +2552,7 @@ browser.runtime.onMessage.addListener(async (rawMessage: unknown, sender: { url?
       }
 
       if (message.isWishlist) {
-        const wishlistData = await fetchEpicWishlistWithRetry(message.accessToken);
+        const wishlistData = await fetchEpicWishlistWithRetry(message.accessToken, message.accountId);
         console.log('[gg.deals-extension][background] FETCH_EPIC_LIBRARY_ITEMS wishlist success');
         return { ok: true, data: wishlistData };
       }

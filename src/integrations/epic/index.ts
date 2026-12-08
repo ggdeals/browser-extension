@@ -5,6 +5,7 @@ import {
     EPIC_GAMES_COLLECTION_SYNC_BUTTON_ID,
     EPIC_GAMES_WISHLIST_SYNC_BUTTON_ID,
     EPIC_ID_LOGIN_URL,
+    EPIC_AUTH_REQUIRED,
     EPIC_WISHLIST_AUTH_REQUIRED
 } from '../../utils/sync-constants';
 import { EPIC_SYNC_ERROR_MESSAGES } from '../../utils/sync-error-messages';
@@ -129,6 +130,7 @@ function persistAccountOnSyncElements(username: string, accountId: string): void
 export function isAuthorizationCodeMissingError(error: unknown): boolean {
     const message = toErrorMessage(error);
     return message.includes('authorizationCode missing in Epic response')
+        || message.includes(EPIC_AUTH_REQUIRED)
         || message.includes(EPIC_WISHLIST_AUTH_REQUIRED);
 }
 
@@ -203,12 +205,14 @@ async function acquireAccountSession(configuredUsername: string, configuredAccou
 
 async function fetchLibraryData(
     accessToken: string,
+    accountId: string,
     syncTarget: SyncTarget
 ): Promise<unknown> {
     const isWishlist = syncTarget === 'wishlist';
     const response = await sendRuntimeMessage<RuntimeMessageResponse>({
         type: 'FETCH_EPIC_LIBRARY_ITEMS',
         accessToken,
+        accountId,
         isWishlist
     }, isWishlist ? WISHLIST_MESSAGE_TIMEOUT_MS : MESSAGE_TIMEOUT_MS);
 
@@ -246,7 +250,7 @@ async function syncLibraryByImportUrl(
     await accountSync.confirmAccountBeforeLibraryFetch();
     await accountSync.connectAccount();
 
-    const libraryData = await fetchLibraryData(accessToken, syncTarget);
+    const libraryData = await fetchLibraryData(accessToken, accountId, syncTarget);
     await accountSync.postImportWithAccountMismatchRecovery(importUrl, {
         version: EXTENSION_VERSION,
         accountId,

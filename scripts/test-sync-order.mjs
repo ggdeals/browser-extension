@@ -92,6 +92,7 @@ function loadSync(provider, target, options = {}) {
         events.push(['fetch', message.type]);
         if (backgroundHandler) return backgroundHandler(message, {});
         if (message.type === providers[provider].account) {
+            if (options.accountError) return { ok: false, error: options.accountError };
             if (!accountConnected) return { ok: false, error: 'AUTH_REQUIRED' };
             if (steamAccounts) return steamAccounts[accountAttempts++];
             const accounts = {
@@ -103,7 +104,11 @@ function loadSync(provider, target, options = {}) {
             return { ok: true, data: accounts[provider] };
         }
         assert.equal(message.type, providers[provider][target]);
-        if (provider === 'epic') assert.equal(message.isWishlist, target === 'wishlist');
+        if (provider === 'epic') {
+            assert.equal(message.isWishlist, target === 'wishlist');
+            assert.equal(message.accessToken, 'token');
+            assert.equal(message.accountId, accountId);
+        }
         if (options.libraryError) return { ok: false, error: options.libraryError };
         const libraries = {
             nintendo: { accountId: libraryAccountId, username: libraryUsername, items: ['game'] },
@@ -477,4 +482,41 @@ test('Epic: an expired store session shows the login dialog without queuing an i
     assert.deepEqual(events.slice(-2), [['reset'], ['login-dialog']]);
     assert.equal(events.some(([type]) => type === 'queued' || type === 'error-toast'), false);
     assert.equal(posts.length, 0);
+});
+
+for (const target of ['collection', 'wishlist']) {
+    test(`Epic ${target}: an authentication failure requests login before any POST`, async () => {
+        const { click, events, posts } = loadSync('epic', target, { accountError: 'EPIC_AUTH_REQUIRED' });
+        await click();
+        assert.deepEqual(events, [['sync-start'], ['fetch', 'FETCH_EPIC_TOKEN'], ['reset'], ['login-dialog']]);
+        assert.equal(posts.length, 0);
+    });
+}
+
+test('Epic settings: an authentication failure restores the Connect control', async () => {
+    const { click, events, posts, element } = loadSync('epic', 'collection', {
+        settings: true, accountError: 'EPIC_AUTH_REQUIRED'
+    });
+    await click();
+    assert.deepEqual(events, [['fetch', 'FETCH_EPIC_TOKEN'], ['login-dialog']]);
+    assert.equal(posts.length, 0);
+    assert.equal(element.dataset.ggdealsSyncBusy, '0');
+    assert.equal(element.classList.contains('syncing'), false);
+});
+
+test('Epic: a missing display name never reuses a different account’s configured username', async () => {
+    const { run, posts } = loadSync('epic', 'collection', { username: '' });
+    await run('old-player', 'account-2');
+    assert.equal(posts[0].payload.username, '');
+    assert.equal(posts[0].payload.overwrite, true);
+});
+
+test('Epic: importer authentication errors retain the generic error flow', async () => {
+    const { click, events } = loadSync('epic', 'collection', {
+        configuredAccountId: 'account-1', importError: 'Request failed (HTTP 401)'
+    });
+    await click();
+    assert.deepEqual(events.slice(-3), [
+        ['import'], ['reset'], ['error-toast', 'We encountered problems during Epic sync. Please try again later.']
+    ]);
 });
