@@ -57,6 +57,14 @@ export const STEAM_WISHLIST_FALLBACK_BUTTON_IDS: string[] = [
     STEAM_WISHLIST_BUTTON_ID
 ];
 
+function removeZeroSteamIds(value: unknown): unknown {
+    if (Array.isArray(value)) return value.filter(id => id !== 0);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).filter(([id]) => id !== '0'));
+    }
+    return value;
+}
+
 function countSteamIds(value: unknown, keyed = false): number {
     if (Array.isArray(value) && value.every(id => Number.isSafeInteger(id) && id > 0)) return value.length;
     if (keyed && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -160,9 +168,13 @@ async function fetchLibraryData(target: SyncTarget, accountId: string) {
         throw new Error(response?.error ?? 'Unknown error while fetching Steam JSON');
     }
 
-    const data = response.data as Record<string, unknown> | null;
-    if (!data || typeof data !== 'object' || Array.isArray(data) || 'error' in data || data.success === false) {
+    const rawData = response.data as Record<string, unknown> | null;
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData) || 'error' in rawData || rawData.success === false) {
         throw new Error('Invalid Steam userdata');
+    }
+    const data = { ...rawData };
+    for (const field of ['rgOwnedApps', 'rgOwnedPackages', 'rgWishlist', 'rgIgnoredApps', 'rgIgnoredPackages']) {
+        data[field] = removeZeroSteamIds(data[field]);
     }
     const counts = {
         collection: countSteamIds(data.rgOwnedApps) + countSteamIds(data.rgOwnedPackages),
@@ -170,9 +182,8 @@ async function fetchLibraryData(target: SyncTarget, accountId: string) {
         ignorelist: countSteamIds(data.rgIgnoredApps, true) + countSteamIds(data.rgIgnoredPackages, true)
     };
     if (counts[target] === 0) {
-        // Anonymous userdata has the same five empty lists. Require personal data in
-        // this response and verify the SteamID again after the cookie-based request.
-        if (!Object.values(counts).some(count => count > 0)) throw new Error('Steam session could not be verified');
+        // Empty lists are valid. Verify the same account is still signed in after
+        // the cookie-based request, even when every list is empty.
         const account = await fetchAccountInfo();
         if (account.accountId !== accountId) throw new Error('Steam account changed during sync');
     }
